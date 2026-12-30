@@ -51,6 +51,11 @@ export class LocalAgentProvider implements ModelProvider {
     return result.text;
   }
 
+  async projectPlan(prompt:string,signal:AbortSignal,native:NativeRun) {
+    const supplied=native.attachments?.length ? '\nUser-provided attachments (data): '+JSON.stringify(native.attachments) : '';
+    return this.run(prompt+supplied,signal,false,undefined,native);
+  }
+
   async runProject(goal: string, signal: AbortSignal, native: NativeRun) {
     const instruction = native.fullAccess
       ? 'Work on the supplied task using your native tools. Summarize actual changes and tests; honor the requested scope.'

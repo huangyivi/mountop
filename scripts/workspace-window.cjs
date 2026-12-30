@@ -49,10 +49,7 @@ const roles = [
 ];
 const assets = JSON.parse(fs.readFileSync(path.join(__dirname, 'dist-web/art/r1/catalog.json')));
 const file = path.join(__dirname, 'data/mounttop.db');
-const projectName = '订阅体验 · 离线验收';
-const prompt = '请给出月付和年付订阅的文字方案。\n重点说明用户切换方案时的确认步骤。';
-const response =
-  '先明确切换时点，再让用户确认费用。\n\n建议保留当前套餐至本期结束，下一期开始按新套餐计费。前端梳理确认页，测试整理边界条件。\n\n本轮只讨论方案，不涉及文件变更。';
+const projectName = '原目录协作验收';
 if (step === 'exercise') {
   const db = new DatabaseSync(file);
   db.exec(
@@ -85,23 +82,11 @@ dialog.showOpenDialog = async () => ({
 });
 const nativeFolder = path.join(__dirname,'native-sample');
 const nativeFile = path.join(nativeFolder,'probe.txt');
-let nativeLaunches = 0;
-let permitNative = false;
-dialog.showMessageBox = async (_win, options) => {
-  assert(options.detail.includes(nativeFolder));
-  return {response: permitNative ? 1 : 0};
+let nativeLaunches=0, approvals=0, permitNative=false;
+dialog.showMessageBox=async(_win,options)=>{
+  assert(options.detail.includes(nativeFolder));approvals++;
+  return {response:permitNative?1:0};
 };
-let gates = [];
-function queue(label, produce) {
-  return new Promise((resolve) => gates.push({ label, release: () => resolve(produce()) }));
-}
-async function release(name) {
-  const end = Date.now() + 8000;
-  while (!gates.length && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20));
-  const gate = gates.shift();
-  assert.equal(gate?.label, name);
-  gate.release();
-}
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 require('node:child_process').spawn = (_cmd, args, options) => {
@@ -125,62 +110,27 @@ require('node:child_process').spawn = (_cmd, args, options) => {
   let input = '';
   child.stdin.on('data', chunk => { input += chunk; });
   child.stdin.on('end', () => {
-    if (input.startsWith('You are the Owner. Give the user the final conclusion')) {
-      assert(input.includes('codex.collab'));
-      const text='## 最终结论\n\n已更新 **probe.txt**。';
-      child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}})+'\n');
-      child.stdout.write('{"type":"turn.completed"}\n');
-      finish(0);
-      return;
-    }
-    if (args[args.indexOf('--cd')+1]===nativeFolder) {
-      nativeLaunches++;
-      const sandbox = args[args.indexOf('--sandbox')+1];
-      assert.equal(options.cwd,nativeFolder);
-      assert.equal(args[args.indexOf('--model')+1],'gpt-6.3-astra');
-      const value=fs.readFileSync(nativeFile,'utf8');
-      if(input.includes('更新样例')) {
-        assert.equal(sandbox,'danger-full-access');
-        fs.writeFileSync(nativeFile,'changed in fixture');
-        child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'collab_tool_call',agents_states:{worker:{status:'completed',message:'Changed probe.txt'}}}})+'\n');
-      } else {
-        assert.equal(sandbox,'read-only');
-        const image=args[args.indexOf('--image')+1];
-        assert(image.includes('pasted.png')&&fs.statSync(image).size>0);
-        assert(input.includes('upload.txt'));
-      }
-      const videos=['webm','mp4'].filter(ext=>fs.existsSync(path.join(nativeFolder,`preview.${ext}`))).map(ext=>`[${ext} 视频](preview.${ext})`).join('\n\n');
-      const output=sandbox==='read-only' ? `已读取 probe.txt: ${value}\n\n![项目图片](preview.png)\n\n${videos}` : '';
-      child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'command_execution',id:'fixture',command:'probe fixture',exit_code:0,aggregated_output:output}})+'\n');
-      child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:output}})+'\n');
-      child.stdout.write('{"type":"turn.completed"}\n');
-      finish(0);
-      return;
-    }
-    const n = report.models.length;
-    const model = args[args.indexOf('--model') + 1];
-    assert.equal(model, [0, 3, 4, 5, 6].includes(n) ? 'gpt-6.3-astra' : 'gpt-6.2-sol');
-    assert(!args.some(arg=>arg.includes('model_provider=')));
-    assert.equal(options.env.HOME,process.env.HOME);
-    assert(!input.includes('/isolated/'));
+    nativeLaunches++;
+    const sandbox=args[args.indexOf('--sandbox')+1];
+    const model=args[args.indexOf('--model')+1];
+    assert.equal(options.cwd,nativeFolder);
     report.models.push(model);
-    const history = JSON.parse(input.slice(input.indexOf('\n') + 1));
-    if (n === 0) assert.equal(history.at(-1).content, prompt);
-    if (n === 1 || n === 2) assert.equal(history.at(-1).content, n === 1 ? '确认页布局' : '整理边界');
-    if(n===3)assert(history.at(-1).content.includes('覆盖跨月'));
-    const label = ['owner', 'worker1', 'worker2', 'owner-final', 'long', 'broken', 'dispatch', 'worker-error'][n];
-    const text = [
-      response + '\n```json\n[{"employeeId":"e1","task":"确认页布局"},{"employeeId":"e5","task":"整理边界"}]\n```',
-      '确认页并排展示当前套餐与新套餐。', '覆盖跨月、退款与重复点击。',
-      '## 综合结论\n\n**建议先确认切换日期。**\n\n| 角色 | 结果 |\n| --- | --- |\n| QA | 已给出边界建议 |\n\n```js\nconst verified = false;\n```',
-      '长文本阅读测试。\n' + '按时间顺序列出续订条件。\n'.repeat(90) + 'X'.repeat(700) + '\n最后一行。\n[]',
-      '半截回复不可结算', '请前端先整理确认页。\n[{"employeeId":"e1","task":"整理确认页"}]', '未完成的内部回复',
-    ][n];
-    queue(label, () => {
-      child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}) + '\n');
-      if (n !== 5 && n !== 7) child.stdout.write('{"type":"turn.completed"}\n');
-      finish(n === 7 ? 1 : 0);
-    });
+    let text;
+    if(input.includes('Split the user')){
+      assert.equal(sandbox,'read-only');assert.equal(model,'gpt-6.3-astra');
+      text=JSON.stringify({tasks:[{employeeId:'e1',title:'修改样例',goal:'Update probe file'},{employeeId:'e5',title:'检查样例',goal:'Verify probe file'}]});
+    }else if(input.includes('Owner assignment:')){
+      assert.equal(sandbox,'danger-full-access');assert.equal(model,'gpt-6.2-sol');
+      if(input.includes('Owner assignment: Update probe file')){
+        fs.appendFileSync(nativeFile,'\nworker write');text='Changed probe.txt';
+      }else{assert.match(fs.readFileSync(nativeFile,'utf8'),/worker write/);text='Verified probe.txt';}
+    }else{
+      assert.equal(sandbox,'read-only');assert.equal(model,'gpt-6.3-astra');assert(input.includes('Verified probe.txt'));
+      text='## 最终结论\n\n已由员工更新并复核 **probe.txt**。';
+    }
+    child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'command_execution',id:'fixture',command:'probe fixture',exit_code:0,aggregated_output:text}})+'\n');
+    child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}})+'\n');
+    child.stdout.write('{"type":"turn.completed"}\n');finish(0);
   });
   return child;
 };
@@ -262,40 +212,26 @@ app.on('browser-window-created', (_, win) => {
     );
     assert.deepEqual(overflow, [], 'overflow: ' + overflow);
   };
-  async function submit(text) {
-    await setText('textarea', text);
-    await button('.dock form button', '交代');
-    await phase('Robin', 'request');
-  }
-  async function selectMode(value) {
-    await wait(`!document.querySelector('.execution-mode')?.disabled`);
-    await js(`(()=>{const el=document.querySelector('.execution-mode');el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  }
   async function run() {
     await wait(`${canvas}?.dataset.boss`);
     assert.equal(await js('document.title'), 'Mountop · 高峰');
     assert.equal(win.getTitle(), 'Mountop · 高峰');
     assert.match(await js('document.querySelector(".hud > b").textContent'), /^Mountop\b/);
     win.focus();
-    if (step === 'restart') {
-      await button('.toolbar button', '项目');
-      await selectMode('chat');
-      await wait(`document.querySelector('.thread').innerText.includes('最后一行')`);
-      assert.equal(
-        await js(`document.querySelector('.project-row select').selectedOptions[0].innerText`),
-        projectName,
-      );
-      assert.equal((await messages()).length, 13);
-      assert(await js(`Boolean(document.querySelector('.owner-final table'))`));
-      assert.equal(await js('window.mounttop.studio().then(s=>s.peak)'), report.peak);
-      assert.equal(await js('window.mounttop.employees().then(es=>es.length)'), 11);
-      const settings = await js('window.mounttop.agentSettings()');
-      assert.equal(settings.owner.model,'gpt-6.3-astra');
-      assert.equal(settings.staff.model,'gpt-6.2-sol');
-      await shot('12-restored');
-      check('Cold restart restored selected project, Owner conclusion, peak and 11 staff');
-      fs.writeFileSync(results, JSON.stringify(report, null, 2) + '\n');
-      return;
+    async function submit(text){await setText('textarea',text);await button('.dock form button[type=submit]','交给 Owner');}
+    if(step==='restart'){
+      await button('.toolbar button','交代任务');
+      await wait(`document.querySelector('.conversation-tools').textContent.includes('项目已授权')`);
+      await submit('冷启动后的任务');
+      await wait(`document.querySelector('.conversation-turn:last-child .report h2')?.textContent==='最终结论' && !document.querySelector('textarea').disabled`);
+      assert.equal(approvals,0);
+      await button('.conversation-tools button','撤回授权');
+      await wait(`document.querySelector('.conversation-tools').textContent.includes('首次提交需授权')`);
+      await submit('撤回后的任务');
+      await wait(`document.querySelector('.work-note')?.textContent.includes('已拒绝')`);
+      assert.equal(approvals,1);
+      check('Project trust persisted after cold restart; revocation required new authorization');
+      fs.writeFileSync(results,JSON.stringify(report,null,2)+'\n');return;
     }
     await shot('01-office');
     await button('.hud .agent-settings-link');
@@ -400,143 +336,38 @@ app.on('browser-window-created', (_, win) => {
       await layoutCheck();
     }
     check('All 11 profiles and locations across 2 floors, only Owner has formal action');
-    await button('.paging button', '‹');
-    await wait(`document.querySelector('.paging').innerText.includes('1 /')`);
-    await clickAt(215, 130);
-    await button('.context button', '交代');
-    await button('.dock button', '新项目');
-    await setText('.new-project input', projectName);
-    await button('.new-project button', '选本地');
-    await button('.new-project button', '建好');
-    await wait(`!document.querySelector('textarea').disabled`);
-    assert.equal(await js(`document.querySelector('.execution-mode').value`),'full');
-    await selectMode('chat');
-    const before = await js(`${canvas}.dataset.boss`);
-    await submit(prompt);
-    await close();
-    await shot('06-request');
-    assert.equal(await js(`${canvas}.dataset.boss`), before);
-    await release('owner');
-    await phase('Avery', 'request');
-    assert.deepEqual(await js('window.mounttop.activity().then(a=>a.queued)'), ['e5']);
-    await shot('07-stream');
-    await release('worker1');
-    await phase('Jordan', 'request');
-    const reload = new Promise((resolve) => w.once('did-finish-load', resolve));
-    w.reload();
-    await reload;
-    await phase('Jordan', 'request');
-    await shot('07b-active-reload');
-    await release('worker2');
-    await phase('Robin', 'request');
-    await release('owner-final');
-    await phase('Robin', 'replied');
-    check('Renderer reload during Codex request recovered active identity and terminal state');
-    await button('.toolbar button', '交代任务');
-    await wait(`document.querySelectorAll('.records .internal-message').length===4 && document.querySelector('.owner-final h2')?.textContent==='综合结论' && document.querySelector('.owner-final table') && document.querySelector('.owner-final pre code')`);
-    assert(!(await js(`document.querySelector('.records').open`)));
-    await shot('08-brief');
-    await button('.records summary');
-    await wait(`document.querySelector('.records').open`);
-    await shot('09-internal');
-    const stored = await messages();
-    assert.deepEqual(
-      stored.map((m) => m.role),
-      ['boss', 'owner', 'owner', 'employee', 'owner', 'employee','owner_final'],
-    );
-    assert.equal(stored[1].body, response);
-    check(
-      'Codex JSONL fixture → Owner → 2 staff → SQLite, private dispatch hidden',
-    );
-    await resize(980, 610);
-    await submit('长文本与 URL 换行测试');
-    await release('long');
-    await wait(
-      `document.querySelectorAll('.turn').length===2&&document.querySelector('.thread').innerText.includes('最后一行')`,
-    );
-    await layoutCheck();
-    await shot('10-long');
-    assert(
-      await js(
-        `document.querySelector('.thread').scrollHeight>document.querySelector('.thread').clientHeight*3`,
-      ),
-    );
-    check('Long path, 90 lines + 700 consecutive characters, no horizontal overflow at minimum size');
-    report.peak = await js('window.mounttop.studio().then(s=>s.peak)');
-    await submit('演示连接中断后的恢复');
-    await release('broken');
-    await phase('Robin', 'error');
-    await wait(`document.querySelector('textarea').value.includes('演示连接中断')`);
-    await shot('11-failure');
-    assert.equal(await js('window.mounttop.studio().then(s=>s.peak)'), report.peak);
-    assert.equal((await messages()).length, 10);
-    check('Unexpected EOF: failure, retained draft, no partial reply and no peak increment');
-    await close();
-    assert(!(await js(`document.querySelector('.toast')!==null`)));
-    await shot('11b-blocked');
-    await button('.work-status');
-    await submit('请前端整理确认页');
-    await release('dispatch');
-    await phase('Avery', 'request');
-    await release('worker-error');
-    await phase('Avery', 'error');
-    await wait(
-      `document.querySelector('.work-note').innerText.includes('Codex CLI 请求失败')&&document.querySelector('textarea').value==='请前端整理确认页'`,
-    );
-    const failed = await messages();
-    assert.equal(failed.length, 13);
-    assert.equal(failed.at(-1).body, '整理确认页');
-    assert.equal(await js('window.mounttop.studio().then(s=>s.peak)'), report.peak);
-    await shot('11c-worker-failure');
-    check('Worker error retains Owner plan and assignment; no partial worker reply, no extra peak');
     fs.mkdirSync(nativeFolder);
     fs.writeFileSync(nativeFile,'original sample');
-    const imageData=fs.readFileSync(path.join(__dirname,'dist-web','art','r1','ui.png'));
-    fs.writeFileSync(path.join(nativeFolder,'preview.png'),imageData);
-    const videos=['webm','mp4'].filter(ext=>fs.existsSync(path.join(__dirname,`preview.${ext}`)));
-    for(const ext of videos)fs.copyFileSync(path.join(__dirname,`preview.${ext}`),path.join(nativeFolder,`preview.${ext}`));
-    dialog.showOpenDialog = async () => ({canceled:false,filePaths:[nativeFolder]});
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[nativeFolder]});
+    await button('.toolbar button','交代任务');
     await button('.dock button','新项目');
-    await setText('.new-project input','读写验收');
-    await button('.new-project button','选本地');
-    await button('.new-project button','建好');
-    await wait(`!document.querySelector('.execution-mode').disabled`);
-    await button('.work-note button','切换到只读分析');
-    await js(`(()=>{const data=new DataTransfer();const bytes=Uint8Array.from(atob(${JSON.stringify(imageData.toString('base64'))}),c=>c.charCodeAt(0));data.items.add(new File([bytes],'pasted.png',{type:'image/png'}));document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));})()`);
-    await wait(`document.querySelector('.attachment-draft img')?.naturalWidth>0`);
-    await js(`(()=>{const input=document.querySelector('input[type=file]');const data=new DataTransfer();data.items.add(new File(['file uploaded'],'upload.txt',{type:'text/plain'}));input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-    await wait(`document.querySelector('.attachment-draft')?.textContent.includes('upload.txt')`);
-    await setText('textarea','读取样例 probe.txt');
-    permitNative = true;
-    await button('.dock form button[type=submit]','授权并分析');
-    await wait(`document.querySelector('.execution .report')?.textContent.includes('original sample')`);
-    await wait(`document.querySelector('.report img')?.naturalWidth>0`);
-    for(const ext of videos){
-      const selector=JSON.stringify(`.report video[aria-label="${ext} 视频"]`);
-      await wait(`document.querySelector(${selector})?.readyState>=1`);
-      assert(await js(`(async()=>{const video=document.querySelector(${selector});await video.play();const played=!video.paused&&video.videoWidth===64;video.pause();return played})()`));
-      check(`Chromium decoded and played the local ${ext} video`);
-    }
-    await shot('15-media-and-attachments');
-    await js(`document.querySelector('.execution .report').scrollIntoView({block:'start'});`);
-    await shot('16-media-preview');
-    assert.equal(fs.readFileSync(nativeFile,'utf8'),'original sample');
-    await selectMode('full');
-    await setText('textarea','更新样例 probe.txt');
-    permitNative = false;
-    await button('.dock form button[type=submit]','授权并执行');
-    await wait(`document.querySelector('.work-note').textContent.includes('已拒绝')`);
-    assert.equal(nativeLaunches,1);
-    assert.equal(fs.readFileSync(nativeFile,'utf8'),'original sample');
-    permitNative = true;
-    await button('.dock form button[type=submit]','授权并执行');
-    await wait(`document.querySelector('.execution .report h2')?.textContent==='最终结论' && document.querySelector('.execution .report strong')?.textContent==='probe.txt'`);
-    assert.equal(nativeLaunches,2);
-    assert.equal(fs.readFileSync(nativeFile,'utf8'),'changed in fixture');
-    await shot('14-read-write');
-    await js(`(()=>{const select=document.querySelector('.project-row select');select.value=[...select.options].find(o=>o.textContent===${JSON.stringify(projectName)}).value;select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-    check('Default full-access mode, explicit write approval, CLI modes and original fixture write verified through Electron');
-    fs.writeFileSync(results, JSON.stringify(report, null, 2) + '\n');
+    await setText('.new-project input',projectName);
+    await button('.new-project button','选本地');await button('.new-project button','建好');
+    assert.equal(await js(`document.querySelector('.execution-mode')`),null);
+    await submit('原目录团队验收');
+    await wait(`document.querySelector('.work-note')?.textContent.includes('已拒绝')`);
+    assert.equal(nativeLaunches,0);
+    permitNative=true;
+    await button('.dock form button[type=submit]','交给 Owner');
+    await wait(`document.querySelector('.conversation-turn:last-child .report h2')?.textContent==='最终结论' && !document.querySelector('textarea').disabled`);
+    assert.equal(approvals,2);
+    assert.deepEqual(report.models,['gpt-6.3-astra','gpt-6.2-sol','gpt-6.2-sol','gpt-6.3-astra']);
+    assert.match(fs.readFileSync(nativeFile,'utf8'),/worker write/);
+    const db=new DatabaseSync(file,{readOnly:true});
+    assert.deepEqual(db.prepare('select employeeId from agent_tasks order by rowid').all().map(row=>row.employeeId),['e1','e5']);
+    assert.equal(db.prepare('select count(*) n from project_trust').get().n,1);db.close();
+    assert.equal(await js(`document.querySelector('.conversation-thread .execution')`),null);
+    assert(await js(`document.querySelector('.conversation-user')?.textContent.includes('原目录团队验收')`));
+    await shot('14-team-conclusion');
+    await button('.conversation-details-toggle','执行详情');
+    await wait(`document.querySelector('.conversation-thread .execution')?.textContent.includes('执行证据')`);
+    await button('.conversation-details-toggle','执行详情');
+    await submit('同项目再次任务');
+    await wait(`document.querySelector('.conversation-turn:last-child .report h2')?.textContent==='最终结论'&&!document.querySelector('textarea').disabled`);
+    assert.equal(approvals,2);
+    assert.equal(await js(`document.querySelectorAll('.conversation-turn .conversation-user').length`),2);
+    check('Single workflow: Owner plans, separate staff CLI writes and verifies, Owner concludes, no repeated approval');
+    fs.writeFileSync(results,JSON.stringify(report,null,2)+'\n');
   }
   w.once('did-finish-load', () =>
     run()

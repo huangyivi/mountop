@@ -103,8 +103,7 @@ app.on('browser-window-created', (_, win) => {
     await wait(`document.querySelector('.world')?.dataset.boss`);
     await click('.toolbar .primary');
     if (reopen) {
-      await js(`(()=>{const el=document.querySelector('.execution-mode');el.value='team';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-      await wait('document.querySelector(".execution .report")');
+      await wait('document.querySelector(".conversation-turn:last-child .report")');
       const prior = JSON.parse(fs.readFileSync(path.join(proof, 'events.json'), 'utf8'));
       const current = db.prepare('select id,state from agent_runs order by rowid limit 1').get();
       assert.equal(current.id, prior.runs[0].id);
@@ -121,14 +120,13 @@ app.on('browser-window-created', (_, win) => {
     await click('.new-project button');
     await click('.new-project .primary');
     await wait(`!document.querySelector('textarea').disabled`);
-    await js(`(()=>{const el=document.querySelector('.execution-mode');el.value='team';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await input('textarea', goal);
-    await click('.dock form button');
-    await wait(`document.querySelector('.work-note').innerText.includes('拒绝')`);
+    await click('.dock form button[type=submit]');
+    await wait(`document.querySelector('.work-note')?.innerText.includes('拒绝')`);
     assert.equal(db.prepare('select count(*) as n from agent_runs').get().n, 0);
     await shot('01-denied');
-    await click('.dock form button');
-    await wait(`document.querySelector('.execution h3')||document.querySelector('.work-note .error')`);
+    await click('.dock form button[type=submit]');
+    await wait(`document.querySelector('.conversation-turn')||document.querySelector('.work-note .error')`);
     await shot('02-running');
     await click('.dock .bar button');
     const canvas = 'JSON.parse(document.querySelector(".world").dataset.work || "{}")';
@@ -149,7 +147,7 @@ app.on('browser-window-created', (_, win) => {
       `new Promise(resolve=>{const test=async()=>{const s=await window.mounttop.execution();if(!s.active){off();resolve(s.runs[0]?.state)}};const off=window.mounttop.onExecution(test);test()})`,
     );
     await click('.toolbar .primary');
-    await wait(`document.querySelector('.execution h3')`);
+    await wait(`document.querySelector('.conversation-turn')`);
     await shot('03-report');
     console.log('Team terminal state:', done);
     if (done !== 'COMPLETED') {
@@ -165,37 +163,14 @@ app.on('browser-window-created', (_, win) => {
     const latest = await js('window.mounttop.execution()');
     const report = JSON.parse(latest.artifacts.find((a) => a.kind === 'report').body);
     assert.equal(report.root, undefined);
-    const snapshot = db.prepare('select root from agent_runs where id=?').get(latest.id).root;
-    assert(report.qa?.accepted);
-    assert.equal(report.tests.exitCode, 0);
-    assert(report.files.includes('math.js') && report.files.includes('multiply.test.js'));
-    const files = latest.artifacts.filter((a) => a.kind === 'source');
-    await click('.source-result summary');
-    await wait(`document.querySelector('.source-result').open`);
-    await click('.source-result button');
-    for (let frame = 0; frame < 120 && !revealed; frame++) {
-      await js('new Promise(requestAnimationFrame)');
-    }
-    assert(revealed && fs.existsSync(revealed));
-    await js(`document.querySelector('.source-result').scrollIntoView()`);
-    await shot('04-artifact');
-    for (const a of files) {
-      const actual = fs.readFileSync(path.join(snapshot, a.path), 'utf8');
-      assert.equal(actual, a.body);
-      if (['math.js', 'multiply.test.js'].includes(a.path))
-        fs.writeFileSync(path.join(proof, a.path), actual);
-    }
-    assert.match(fs.readFileSync(path.join(proof, 'multiply.test.js'), 'utf8'), /multiply\s*\(/);
-    fs.writeFileSync(path.join(proof, 'tests.tap'), report.tests.stdout);
-    fs.writeFileSync(
-      path.join(proof, 'changes.diff'),
-      latest.artifacts
-        .filter((a) => a.kind === 'diff' && a.taskId === latest.id)
-        .map((a) => a.body)
-        .join('\n'),
-    );
+    assert(report.team && !report.partial);
+    for(const file of ['math.js','multiply.test.js'])fs.copyFileSync(path.join(source,file),path.join(proof,file));
+    assert.match(fs.readFileSync(path.join(proof,'multiply.test.js'),'utf8'),/multiply\s*\(/);
+    const verified = require('node:child_process').spawnSync(process.execPath,['--test'],{cwd:source,env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},encoding:'utf8',timeout:15000});
+    assert.equal(verified.status,0,verified.stderr);
+    fs.writeFileSync(path.join(proof,'tests.tap'),verified.stdout);
     assert(latest.runs.every(run => run.model === 'Codex CLI 默认模型'));
-    console.log('PASS: real Electron → local Codex CLI → worker → QA → Owner → file preview');
+    console.log('PASS: real Electron → local Codex CLI → worker → QA → Owner → real sample files');
   }
   w.once('did-finish-load', () =>
     run()

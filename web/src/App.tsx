@@ -304,10 +304,6 @@ export function App() {
           mode={modal === 'brief' || modal === 'project' || modal === 'activity' ? modal : undefined}
           onClose={close}
           onProjects={() => void window.mounttop.projects().then(setProjects)}
-          onClimbed={(gain, total) => {
-            setPeak(total);
-            notify(`文字回复已完成 · 攀登 +${gain} m`);
-          }}
         />
       </div>
       {modal === 'team' && (

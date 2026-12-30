@@ -4,28 +4,29 @@ import { join, dirname } from 'node:path';
 import { z } from 'zod';
 import type { Office } from './office.js';
 import { Journal, type Run, type Artifact } from '../server/runtime/journal.js';
-import { Team } from '../server/runtime/team.js';
+import { runProjectTeam } from '../server/runtime/project-team.js';
 import { agentNames } from '../server/agent-settings.js';
 import { digest, publicText, segments } from '../server/runtime/workspace.js';
-import { isActive } from '../server/types.js';
-import { attachmentText,withAttachmentFiles } from './attachments.js';
+import { isActive, type Attachment } from '../server/types.js';
+import { withAttachmentFiles } from './attachments.js';
 
 type VisibleRun = Pick<Run, 'id' | 'employeeId' | 'goal' | 'state' | 'model'>;
-type ExecutionMode = 'team' | 'read' | 'full';
+type ConversationTurn = Pick<VisibleRun,'id'|'employeeId'|'goal'|'state'> & { reply?:string; attachments?:Attachment[] };
+
+function artifactJson<T>(value: string | null): T | undefined {
+  try { return value ? JSON.parse(value) as T : undefined; } catch { return undefined; }
+}
 
 export function installExecution(office: Office, store: string) {
-  let team: Team | undefined,
-    native: AbortController | undefined,
-    activeMode: ExecutionMode | undefined,
+  let native: AbortController | undefined,
     projectId = '',
-    paused = false,
     approval = false;
   const announce = () => {
     for (const win of BrowserWindow.getAllWindows())
       if (!win.webContents.isDestroyed()) win.webContents.send('execution:changed');
   };
   const journal = new Journal(office.db, announce);
-  app.on('before-quit', () => { native?.abort(); team?.cancel(); });
+  app.on('before-quit', () => native?.abort());
   journal.recover();
   const { db } = journal;
   const find = (id: string) => {
@@ -33,19 +34,35 @@ export function installExecution(office: Office, store: string) {
     if (!project) throw Error('未知项目');
     return project;
   };
-  function inspect(requested?: string, selected?: string): ExecutionView {
+  db.exec('CREATE TABLE IF NOT EXISTS project_trust (projectId TEXT PRIMARY KEY, source TEXT NOT NULL, fingerprint TEXT NOT NULL)');
+  const grant=(id:string)=>db.get<{source:string;fingerprint:string}>('SELECT source,fingerprint FROM project_trust WHERE projectId=?',id);
+  async function directoryIdentity(path:string) {
+    const folder=await realpath(path).catch(()=>{throw Error('项目目录已移动或无法访问，请重新关联本地目录');});
+    const stat=await lstat(folder,{bigint:true});
+    if(!stat.isDirectory())throw Error('请选择有效的项目目录');
+    return {folder,fingerprint:JSON.stringify([folder,String(stat.dev),String(stat.ino)])};
+  }
+  function inspect(requested?: string, selected?: string, conversation = false): ExecutionView {
     const pid = requested || projectId;
     const history = db.all<Pick<Run, 'id' | 'goal' | 'state'>>(
       'SELECT id,goal,state FROM agent_runs WHERE projectId=? AND id=correlationId ORDER BY rowid DESC LIMIT 50',
       pid,
     );
     const id = history.find((r) => r.id === selected)?.id ?? history[0]?.id;
+    const turns = conversation && pid ? db.all<Pick<ConversationTurn,'id'|'employeeId'|'goal'|'state'> & { reportBody:string|null; attachmentsBody:string|null }>(
+      `SELECT r.id,r.employeeId,r.goal,r.state,
+        (SELECT body FROM agent_artifacts WHERE taskId=r.id AND kind='report' ORDER BY rowid DESC LIMIT 1) reportBody,
+        (SELECT body FROM agent_artifacts WHERE taskId=r.id AND kind='attachments' ORDER BY rowid DESC LIMIT 1) attachmentsBody
+       FROM agent_runs r WHERE r.projectId=? AND r.id=r.correlationId ORDER BY r.rowid DESC LIMIT 50`,pid,
+    ).reverse().map(({reportBody,attachmentsBody,...turn})=>({
+      ...turn,reply:artifactJson<{summary?:string}>(reportBody)?.summary,attachments:artifactJson<Attachment[]>(attachmentsBody),
+    })) : undefined;
     const runs = id
       ? db.all<VisibleRun>('SELECT id,employeeId,goal,state,model FROM agent_runs WHERE projectId=? AND correlationId=? ORDER BY rowid', pid, id)
       : [];
     const tasks = id
-      ? db.all<{ id: string; title: string; state: string; employeeId: string; attempt: number }>(
-          'SELECT id,title,state,employeeId,attempt FROM agent_tasks WHERE teamId=? ORDER BY rowid',
+      ? db.all<{ id: string; title: string; state: string; employeeId: string; attempt: number;runId:string|null }>(
+          'SELECT id,title,state,employeeId,attempt,runId FROM agent_tasks WHERE teamId=? ORDER BY rowid',
           id,
         )
       : [];
@@ -72,12 +89,11 @@ export function installExecution(office: Office, store: string) {
     return {
       projectId: pid,
       activeProject: projectId,
-      activeMode,
-      active: !!team || !!native || approval,
-      canPause: !!team,
-      paused,
+      active: !!native || approval,
+      authorized: !!pid && !!grant(pid) && grant(pid)?.source===office.projects().find(p=>p.id===pid)?.folder,
       approval,
       history,
+      turns,
       id,
       runs,
       tasks,
@@ -86,118 +102,76 @@ export function installExecution(office: Office, store: string) {
       usage,
     };
   }
-  ipcMain.handle('execution:inspect', (_, pid?: string, id?: string) => inspect(pid, id));
-  ipcMain.handle('execution:start', async (event, request) => {
-    const { id, goal:requestedGoal, readOnly, fullAccess, attachments } = z
-      .strictObject({ id: z.string().max(100), goal: z.string().trim().max(1600), readOnly: z.boolean().optional(), fullAccess: z.boolean().optional(),attachments:z.array(z.string()).max(8).optional() })
-      .parse(request);
-    if (readOnly && fullAccess) throw Error('只读和完全访问不能同时启用');
-    if (approval || team || native || isActive(office.activity)) throw Error('请等待当前工作结束');
-    const project = find(id);
-    const files=office.attachments.selection(id,attachments);
-    const goal=requestedGoal || (files.length ? '请查看随附文件。' : '');
-    if(!goal)throw Error('请填写目标或添加附件');
-    const supplied=readOnly||fullAccess ? '' : attachmentText(files);
-    const attach=JSON.stringify(files.map(({id,name,mime,size})=>({id,name,mime,size})));
-    const config = office.agents.get();
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) throw Error('未找到窗口');
-    const folder = await realpath(project.folder).catch(() => { throw Error('项目目录已移动或无法访问，请重新关联本地目录'); });
-    if (!(await lstat(folder)).isDirectory()) throw Error('请选择有效的项目目录');
-    if (approval || team || native || isActive(office.activity)) throw Error('已有任务');
-    const staff = office.employees();
-    const owner = staff.find(e => e.role === 'owner');
-    if (!owner) throw Error('请先招聘技术负责人');
-    if (!readOnly && !fullAccess && !staff.some((e) => e.role === 'qa')) throw Error('请先招聘测试员工进行独立验收');
-    if (publicText(goal) !== goal) throw Error('请移除目标中的敏感信息或绝对路径');
-    const approvalId = journal.approval(id, goal);
-    projectId = id;
-    activeMode = fullAccess ? 'full' : readOnly ? 'read' : 'team';
-    approval = true;
+  ipcMain.handle('execution:inspect', (_, pid?: string, id?: string, conversation?: boolean) => inspect(pid, id, conversation===true));
+  ipcMain.handle('execution:revoke',(_,value:unknown)=>{
+    const id=z.string().max(100).parse(value);
+    find(id);
+    if(id===projectId&&(approval||native))throw Error('请先结束当前任务');
+    db.run('DELETE FROM project_trust WHERE projectId=?',id);
     announce();
+  });
+  ipcMain.handle('execution:start', async (event, request) => {
+    const {id,goal:requestedGoal,attachments}=z.strictObject({id:z.string().max(100),goal:z.string().trim().max(1600),attachments:z.array(z.string()).max(8).optional()}).parse(request);
+    if(approval||native||isActive(office.activity))throw Error('请等待当前工作结束');
+    const project=find(id);
+    const files=office.attachments.selection(id,attachments);
+    const goal=requestedGoal||(files.length?'请查看随附文件。':'');
+    if(!goal)throw Error('请填写目标或添加附件');
+    if(publicText(goal)!==goal)throw Error('请移除目标中的敏感信息或绝对路径');
+    const win=BrowserWindow.fromWebContents(event.sender);
+    if(!win)throw Error('未找到窗口');
+    const {folder,fingerprint}=await directoryIdentity(project.folder);
+    if(approval||native||isActive(office.activity))throw Error('已有任务');
+    const staff=office.employees();
+    const owner=staff.find(employee=>employee.role==='owner');
+    if(!owner)throw Error('请先招聘技术负责人');
+    const config=office.agents.get();
+    projectId=id;
+    native=new AbortController();
+    const controller=native;
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(1800000)]);
+    let approvalId:string|undefined;
+    const qualifies=()=>{const saved=grant(id);return saved?.source===project.folder&&saved.fingerprint===fingerprint;};
+    const checkGrant=async()=>{
+      if(!qualifies()||(await directoryIdentity(find(id).folder)).fingerprint!==fingerprint)throw Error('项目目录或授权已变化，此任务已停止');
+    };
     try {
-      const result = await dialog.showMessageBox(win, {
-        type: 'question',
-        buttons: ['取消', '授权此次执行'],
-        defaultId: 0,
-        cancelId: 0,
-        message: fullAccess ? '允许本地 Agent 读写原项目（完全访问）？' : readOnly ? '允许技术负责人只读分析这个项目？' : '允许技术负责人执行这个项目？',
-        detail: `目录：${folder}\n目标：${goal}${files.length?`\n附件：${files.map(file=>file.name).join('、')}`:''}\nOwner：${agentNames[config.owner.kind]}${readOnly || fullAccess ? '' : `；其他员工：${agentNames[config.staff.kind]}`}。CLI 将按自己的供应商配置处理任务和相关文件，可能产生费用。\n${fullAccess ? 'CLI 直接在原目录工作，有权限的命令可修改原文件或访问目录外内容。取消不回滚。' : readOnly ? 'CLI 在原目录读取文件；由 CLI 的只读模式限制工具。' : '员工仅修改私有副本，在 macOS 沙箱运行 Node 测试。'}`,
-      });
-      journal.decide(approvalId, result.response === 1);
-      if (result.response !== 1) throw Error('已拒绝执行，未读取项目内容');
-      if ((await realpath(project.folder)) !== folder) throw Error('项目路径已改变');
-      if (readOnly || fullAccess) {
-        const model = await office.agents.provider('owner',config);
-        native = new AbortController();
-        approval = false;
-        // Native runs never publish the project path as a trusted artifact location.
-        const run = journal.create({projectId:id,employeeId:owner.id,goal,model:model.model,root:''});
-        if(files.length)journal.artifact(run,'attachments','attachments.json',attach,digest(attach));
-        db.run('UPDATE agent_approvals SET runId=? WHERE id=?',run.id,approvalId);
-        journal.state(run,'RUNNING');
-        journal.log(run,'agent.model.requested',{model:model.model,fullAccess:!!fullAccess});
-        try {
-          const signal = AbortSignal.any([native.signal,AbortSignal.timeout(360000)]);
-          const result = await withAttachmentFiles(files,attachments=>model.runProject(`${owner.systemPrompt}\n\n${goal}`,signal,{
-            directory:folder,fullAccess:!!fullAccess,event:(type,payload)=>journal.log(run,type,payload),attachments,
-          }));
-          run.round=1;
-          const estimate=Math.ceil((goal.length+result.text.length)/3);
-          run.tokens=result.usage ? result.usage.input+result.usage.output : estimate;
-          db.run('INSERT INTO agent_usage VALUES(?,?,?,?,?,?)',run.id,1,model.model,result.usage?.input??null,result.usage?.output??null,estimate);
-          journal.log(run,'agent.model.received',{model:model.model,usage:result.usage});
-          const report=JSON.stringify({summary:publicText(result.text,16000),native:true,readOnly:!!readOnly});
-          journal.artifact(run,'report','report.json',report,digest(report));
-          journal.state(run,'COMPLETED',fullAccess?'原项目执行完成':'只读分析完成');
-          return run.id;
-        } catch(error) {
-          journal.state(run,native.signal.aborted?'CANCELLED':'FAILED',error instanceof Error?error.message:'项目执行失败');
-          throw error;
-        }
+      if(!qualifies()){
+        approval=true;
+        approvalId=journal.approval(id,goal);
+        announce();
+        const dialogResult=await dialog.showMessageBox(win,{
+          type:'question',buttons:['取消','信任此项目并执行'],defaultId:0,cancelId:0,
+          message:'授予此项目长期完全访问权限？',
+          detail:`项目目录：${folder}\nOwner：${agentNames[config.owner.kind]}；员工：${agentNames[config.staff.kind]}。\n确认后，该项目后续任务不再弹窗。员工可运行命令，修改原文件，并可能访问目录以外的内容。CLI 会将任务和所用内容交给其配置的供应商，可能产生费用。可在项目面板撤回。`,
+        });
+        journal.decide(approvalId,dialogResult.response===1);
+        if(dialogResult.response!==1)throw Error('已拒绝授权，未启动 Agent');
+        if((await directoryIdentity(find(id).folder)).fingerprint!==fingerprint)throw Error('项目路径已改变');
+        signal.throwIfAborted();
+        db.run('INSERT OR REPLACE INTO project_trust VALUES(?,?,?)',id,project.folder,fingerprint);
+        approval=false;
       }
-      const ownerAgent = await office.agents.provider('owner',config);
-      const staffAgent = await office.agents.provider('backend',config);
-      team = new Team(
-        {
-          project: { ...project, folder },
-          staff,
-          goal,
-          ...(supplied?{reference:supplied}:{}),
-          store,
-          approvalId,
-          models: (employee) => employee.role==='owner' ? ownerAgent : staffAgent,
-        },
-        journal,
-      );
-      approval = false;
+      await checkGrant();
       announce();
-      const done = await team.start();
-      if(files.length)journal.artifact(done.run,'attachments','attachments.json',attach,digest(attach));
-      return done.run.id;
-    } catch (error) {
-      throw Error(publicText(error instanceof Error ? error.message : '执行失败', 500));
+      const ownerAgent=await office.agents.provider('owner',config);
+      const staffAgent=staff.some(employee=>employee.role!=='owner')?await office.agents.provider('backend',config):undefined;
+      return await withAttachmentFiles(files,localFiles=>runProjectTeam({projectId:id,goal,directory:folder,owner,staff,ownerAgent,staffAgent,
+        attachments:localFiles,signal,checkGrant},journal,run=>{
+          if(approvalId)db.run('UPDATE agent_approvals SET runId=? WHERE id=?',run.id,approvalId);
+          if(files.length){const body=JSON.stringify(files.map(({id,name,mime,size})=>({id,name,mime,size})));journal.artifact(run,'attachments','attachments.json',body,digest(body));}
+        }));
+    } catch(error){
+      throw Error(publicText(error instanceof Error?error.message:'执行失败',500));
     } finally {
-      team = undefined;
-      native = undefined;
-      activeMode = undefined;
-      approval = false;
-      paused = false;
+      native=undefined;
+      approval=false;
       announce();
     }
   });
-  ipcMain.handle('execution:control', (_, id: string, action: string) => {
-    if (native && id === projectId && action === 'cancel') { native.abort(); return; }
-    if (!team || id !== projectId) throw Error('没有可操作的任务');
-    if (action === 'pause') {
-      team.pause();
-      paused = true;
-    } else if (action === 'resume') {
-      team.resume();
-      paused = false;
-    } else if (action === 'cancel') team.cancel();
-    else throw Error('无效操作');
-    announce();
+  ipcMain.handle('execution:control',(_,id:string,action:string)=>{
+    if(!native||id!==projectId||action!=='cancel'||approval)throw Error('没有可取消的任务');
+    native.abort();
   });
   ipcMain.handle('execution:reveal', async (_, artifactId: string) => {
     const a = db.get<Artifact>("SELECT * FROM agent_artifacts WHERE id=? AND kind='source'", artifactId);
@@ -214,20 +188,19 @@ export function installExecution(office: Office, store: string) {
       throw Error('交付物已经变化');
     shell.showItemInFolder(path);
   });
-  return () => !!team || !!native || approval;
+  return () => !!native || approval;
 }
 export type ExecutionView = {
   projectId: string;
   activeProject: string;
-  activeMode?: ExecutionMode;
   active: boolean;
-  canPause: boolean;
-  paused: boolean;
+  authorized: boolean;
   approval: boolean;
   history: Pick<Run, 'id' | 'goal' | 'state'>[];
+  turns?: ConversationTurn[];
   id?: string;
   runs: VisibleRun[];
-  tasks: { id: string; title: string; state: string; employeeId: string; attempt: number }[];
+  tasks: { id: string; title: string; state: string; employeeId: string; attempt: number;runId:string|null }[];
   events: {
     type: string;
     agentId: string;

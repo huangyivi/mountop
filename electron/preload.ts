@@ -22,9 +22,10 @@ const api = {
   agentModels: (kind:AgentKind,override?:string):Promise<AgentModel[]> => ipcRenderer.invoke('agents:models',{kind,override}),
   saveAgentSettings: (settings:AgentSettings):Promise<AgentSettings> => ipcRenderer.invoke('agents:save',settings),
   pickAgentExecutable: ():Promise<string|null> => ipcRenderer.invoke('agents:pick'),
-  execution:(projectId?:string,runId?:string):Promise<ExecutionView>=>ipcRenderer.invoke('execution:inspect',projectId,runId),
-  execute:(id:string,goal:string,mode:'team'|'read'|'full'='team',attachments:string[]=[]):Promise<string>=>
-    ipcRenderer.invoke('execution:start',{id,goal,readOnly:mode==='read',fullAccess:mode==='full',attachments}),
+  execution:(projectId?:string,runId?:string,conversation=false):Promise<ExecutionView>=>ipcRenderer.invoke('execution:inspect',projectId,runId,conversation),
+  execute:(id:string,goal:string,attachments:string[]=[]):Promise<string>=>
+    ipcRenderer.invoke('execution:start',{id,goal,attachments}),
+  revokeProject:(id:string):Promise<void>=>ipcRenderer.invoke('execution:revoke',id),
   addAttachment:(id:string,input:{name:string;data:Uint8Array}):Promise<Attachment>=>ipcRenderer.invoke('attachments:add',id,input),
   getAttachment:(id:string,attachment:string):Promise<Attachment&{data:Uint8Array}>=>ipcRenderer.invoke('attachments:get',id,attachment),
   projectMedia:(id:string,path:string):Promise<{data:Uint8Array;mime:string}>=>ipcRenderer.invoke('project:media',id,path),

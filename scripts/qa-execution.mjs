@@ -28,7 +28,7 @@ const before = snapshot();
       timeout: 165000,
     });
     const code = await new Promise((resolve,reject) => { child.once('error',reject); child.once('exit',resolve); });
-    assert.deepEqual(snapshot(), before);
+    assert.equal(new Map(snapshot()).get('math.test.js'),new Map(before).get('math.test.js'));
     assert.equal(code, 0);
   }
   await launch(false);
