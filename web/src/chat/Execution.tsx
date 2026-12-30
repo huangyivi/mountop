@@ -37,7 +37,7 @@ export function activityOf(data: ExecutionView | undefined, owner: string): Acti
   for (const task of data.tasks)
     if (['ASSIGNED', 'QUEUED', 'WAITING_DEPENDENCY'].includes(task.state)) agents[task.employeeId] = 'queued';
   for (const run of data.runs) {
-    if (run.id === data.id || !['RUNNING', 'PAUSED'].includes(run.state)) continue;
+    if ((run.id === data.id && data.canPause) || !['RUNNING', 'PAUSED'].includes(run.state)) continue;
     const last = data.events.find((e) => e.taskId === run.id && /^(agent\.model\.|agent\.tool\.|process\.)/.test(e.type));
     agents[run.employeeId] =
       run.state === 'PAUSED'
@@ -91,7 +91,8 @@ export function Execution({
   const root = data.runs[0];
   const staff = (id: string) => employees.find((e) => e.id === id)?.name ?? '原员工';
   const log = filter ? data.events.filter((e) => e.agentId === `${project}/${filter}`) : data.events;
-  const report = data.artifacts.find((a) => a.kind === 'report' && a.taskId === data.id);
+  const reportArtifact = data.artifacts.find((a) => a.kind === 'report' && a.taskId === data.id);
+  const report = reportArtifact && JSON.parse(reportArtifact.body);
   const files = data.artifacts.filter((a) => a.taskId === data.id && a.kind === 'source');
   const operate = (promise: Promise<void>) => promise.catch((e) => setError(humanError(e, '操作失败')));
   return (
@@ -112,14 +113,14 @@ export function Execution({
       )}
       {data.active && project === data.activeProject && !filter && (
         <div className="roles">
-          <b>{data.approval ? '等待目录授权' : data.paused ? '将在本轮结束时暂停' : '隔离副本执行中'}</b>
+          <b>{data.approval ? '等待目录授权' : data.paused ? '将在本轮结束时暂停' : data.canPause ? '隔离副本执行中' : '本地 Agent 执行中'}</b>
           {!data.approval && (
             <>
-              <button
+              {data.canPause && <button
                 onClick={() => operate(window.mounttop.control(project, data.paused ? 'resume' : 'pause'))}
               >
                 {data.paused ? '恢复' : '暂停'}
-              </button>
+              </button>}
               <button onClick={() => operate(window.mounttop.control(project, 'cancel'))}>取消执行</button>
             </>
           )}
@@ -127,7 +128,7 @@ export function Execution({
       )}
       {error && <p className="error">{error}</p>}
       {!root ? (
-        <p>在副本中执行小型 Node.js 项目。仅连接本机工具模型，需先授权；原项目保持只读。</p>
+        <p>选择工作模式后提交。执行使用「设置」中选定的本地 Agent。</p>
       ) : (
         <>
           <h3>
@@ -140,12 +141,11 @@ export function Execution({
           </small>
           {report && (
             <section className="report">
-              <b>负责人汇报 · 副本待老板验收</b>
-              <p>{JSON.parse(report.body).summary}</p>
-              <small>
-                独立 QA：{JSON.parse(report.body).qa?.accepted ? '通过' : '未执行'} · 集成测试退出码{' '}
-                {JSON.parse(report.body).tests?.exitCode}
-              </small>
+              <b>{report.native ? (report.readOnly?'负责人汇报 · 只读分析':'负责人汇报 · 完全访问') : '负责人汇报 · 副本待老板验收'}</b>
+              <p>{report.summary}</p>
+              {report.native ? <small>实际命令和结果见下方执行证据。</small> : <small>
+                独立 QA：{report.qa?.accepted ? '通过' : '未执行'} · 集成测试退出码 {report.tests?.exitCode}
+              </small>}
             </section>
           )}
           {data.tasks.map((t) => (

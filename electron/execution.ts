@@ -1,30 +1,19 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { realpath, lstat, readFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { z } from 'zod';
 import type { Office } from './office.js';
 import { Journal, type Run, type Artifact } from '../server/runtime/journal.js';
 import { Team } from '../server/runtime/team.js';
-import { NativeProvider } from '../server/runtime/model.js';
+import { agentNames } from '../server/agent-settings.js';
 import { digest, publicText, segments } from '../server/runtime/workspace.js';
 import { isActive } from '../server/types.js';
 
 type VisibleRun = Pick<Run, 'id' | 'employeeId' | 'goal' | 'state' | 'model'>;
 
-// The execution channel is opt-in and local-only. Never copy a remote token to a loopback server.
-function localConfig() {
-  const port = Number(process.env.MOUNTTOP_LOCAL_PORT);
-  if (!Number.isInteger(port) || port < 1024 || port > 65535)
-    throw Error('请先配置本机工具模型：MOUNTTOP_LOCAL_PORT');
-  return {
-    baseUrl: `http://127.0.0.1:${port}`,
-    apiKey: '',
-    model: process.env.MOUNTTOP_LOCAL_MODEL || 'local-qwen3',
-  };
-}
-
 export function installExecution(office: Office, store: string) {
   let team: Team | undefined,
+    native: AbortController | undefined,
     projectId = '',
     paused = false,
     approval = false;
@@ -33,6 +22,7 @@ export function installExecution(office: Office, store: string) {
       if (!win.webContents.isDestroyed()) win.webContents.send('execution:changed');
   };
   const journal = new Journal(office.db, announce);
+  app.on('before-quit', () => { native?.abort(); team?.cancel(); });
   journal.recover();
   const { db } = journal;
   const find = (id: string) => {
@@ -79,7 +69,8 @@ export function installExecution(office: Office, store: string) {
     return {
       projectId: pid,
       activeProject: projectId,
-      active: !!team || approval,
+      active: !!team || !!native || approval,
+      canPause: !!team,
       paused,
       approval,
       history,
@@ -93,18 +84,21 @@ export function installExecution(office: Office, store: string) {
   }
   ipcMain.handle('execution:inspect', (_, pid?: string, id?: string) => inspect(pid, id));
   ipcMain.handle('execution:start', async (event, request) => {
-    const { id, goal } = z
-      .strictObject({ id: z.string().max(100), goal: z.string().trim().min(1).max(1600) })
+    const { id, goal, readOnly, fullAccess } = z
+      .strictObject({ id: z.string().max(100), goal: z.string().trim().min(1).max(1600), readOnly: z.boolean().optional(), fullAccess: z.boolean().optional() })
       .parse(request);
-    if (approval || team || isActive(office.activity)) throw Error('请等待当前工作结束');
-    const project = find(id),
-      config = localConfig();
+    if (readOnly && fullAccess) throw Error('只读和完全访问不能同时启用');
+    if (approval || team || native || isActive(office.activity)) throw Error('请等待当前工作结束');
+    const project = find(id);
+    const config = office.agents.get();
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) throw Error('未找到窗口');
     const folder = await realpath(project.folder);
-    if (approval || team || isActive(office.activity)) throw Error('已有任务');
+    if (approval || team || native || isActive(office.activity)) throw Error('已有任务');
     const staff = office.employees();
-    if (!staff.some((e) => e.role === 'qa')) throw Error('请先招聘测试员工进行独立验收');
+    const owner = staff.find(e => e.role === 'owner');
+    if (!owner) throw Error('请先招聘技术负责人');
+    if (!readOnly && !fullAccess && !staff.some((e) => e.role === 'qa')) throw Error('请先招聘测试员工进行独立验收');
     if (publicText(goal) !== goal) throw Error('请移除目标中的敏感信息或绝对路径');
     const approvalId = journal.approval(id, goal);
     projectId = id;
@@ -116,12 +110,42 @@ export function installExecution(office: Office, store: string) {
         buttons: ['取消', '授权此次执行'],
         defaultId: 0,
         cancelId: 0,
-        message: '允许技术负责人执行这个项目？',
-        detail: `目录：${folder}\n目标：${goal}\n本机模型 ${config.baseUrl} 将收到筛选后的代码。员工仅修改私有副本，在 macOS 沙箱运行 Node 测试。不会自动写回原目录或发布。仅授权你信任的独立项目。`,
+        message: fullAccess ? '允许本地 Agent 完全访问？' : readOnly ? '允许技术负责人只读分析这个项目？' : '允许技术负责人执行这个项目？',
+        detail: `目录：${folder}\n目标：${goal}\nOwner：${agentNames[config.owner.kind]}${readOnly || fullAccess ? '' : `；其他员工：${agentNames[config.staff.kind]}`}。CLI 将按自己的供应商配置处理任务和相关文件，可能产生费用。\n${fullAccess ? 'CLI 直接在原目录工作，有权限的命令可修改原文件或访问目录外内容。取消不回滚。' : readOnly ? 'CLI 在原目录读取文件；由 CLI 的只读模式限制工具。' : '员工仅修改私有副本，在 macOS 沙箱运行 Node 测试。'}`,
       });
       journal.decide(approvalId, result.response === 1);
       if (result.response !== 1) throw Error('已拒绝执行，未读取项目内容');
       if ((await realpath(project.folder)) !== folder) throw Error('项目路径已改变');
+      if (readOnly || fullAccess) {
+        const model = await office.agents.provider('owner',config);
+        native = new AbortController();
+        approval = false;
+        // Native runs never publish the project path as a trusted artifact location.
+        const run = journal.create({projectId:id,employeeId:owner.id,goal,model:model.model,root:''});
+        db.run('UPDATE agent_approvals SET runId=? WHERE id=?',run.id,approvalId);
+        journal.state(run,'RUNNING');
+        journal.log(run,'agent.model.requested',{model:model.model,fullAccess:!!fullAccess});
+        try {
+          const signal = AbortSignal.any([native.signal,AbortSignal.timeout(360000)]);
+          const result = await model.runProject(`${owner.systemPrompt}\n\n${goal}`,signal,{
+            directory:folder,fullAccess:!!fullAccess,event:(type,payload)=>journal.log(run,type,payload),
+          });
+          run.round=1;
+          const estimate=Math.ceil((goal.length+result.text.length)/3);
+          run.tokens=result.usage ? result.usage.input+result.usage.output : estimate;
+          db.run('INSERT INTO agent_usage VALUES(?,?,?,?,?,?)',run.id,1,model.model,result.usage?.input??null,result.usage?.output??null,estimate);
+          journal.log(run,'agent.model.received',{model:model.model,usage:result.usage});
+          const report=JSON.stringify({summary:publicText(result.text,16000),native:true,readOnly:!!readOnly});
+          journal.artifact(run,'report','report.json',report,digest(report));
+          journal.state(run,'COMPLETED',fullAccess?'Codex 执行完成':'只读分析完成');
+          return run.id;
+        } catch(error) {
+          journal.state(run,native.signal.aborted?'CANCELLED':'FAILED',error instanceof Error?error.message:'Codex 执行失败');
+          throw error;
+        }
+      }
+      const ownerAgent = await office.agents.provider('owner',config);
+      const staffAgent = await office.agents.provider('backend',config);
       team = new Team(
         {
           project: { ...project, folder },
@@ -129,7 +153,7 @@ export function installExecution(office: Office, store: string) {
           goal,
           store,
           approvalId,
-          models: () => new NativeProvider(config),
+          models: (employee) => employee.role==='owner' ? ownerAgent : staffAgent,
         },
         journal,
       );
@@ -141,12 +165,14 @@ export function installExecution(office: Office, store: string) {
       throw Error(publicText(error instanceof Error ? error.message : '执行失败', 500));
     } finally {
       team = undefined;
+      native = undefined;
       approval = false;
       paused = false;
       announce();
     }
   });
   ipcMain.handle('execution:control', (_, id: string, action: string) => {
+    if (native && id === projectId && action === 'cancel') { native.abort(); return; }
     if (!team || id !== projectId) throw Error('没有可操作的任务');
     if (action === 'pause') {
       team.pause();
@@ -173,12 +199,13 @@ export function installExecution(office: Office, store: string) {
       throw Error('交付物已经变化');
     shell.showItemInFolder(path);
   });
-  return () => !!team || approval;
+  return () => !!team || !!native || approval;
 }
 export type ExecutionView = {
   projectId: string;
   activeProject: string;
   active: boolean;
+  canPause: boolean;
   paused: boolean;
   approval: boolean;
   history: Pick<Run, 'id' | 'goal' | 'state'>[];

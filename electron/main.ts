@@ -1,11 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { join } from 'node:path';
 import type { Candidate, Role } from '../server/types.js';
-import { appRoot, loadEnvFile, Office } from './office.js';
+import { appRoot, Office } from './office.js';
 import {installExecution} from './execution.js';
 
 const root = appRoot();
-loadEnvFile(root);
 const office = new Office(join(root, 'data', 'mounttop.db'), process.env, (state) => {
   for (const win of BrowserWindow.getAllWindows())
     if (!win.webContents.isDestroyed()) win.webContents.send('office:activity', state);
@@ -18,7 +17,7 @@ function createWindow(): void {
     height: 760,
     minWidth: 980,
     minHeight: 640,
-    title: '高峰',
+    title: 'mountop · 高峰',
     backgroundColor: '#c8b79a',
     autoHideMenuBar: true,
     webPreferences: {
@@ -42,6 +41,13 @@ ipcMain.handle('employees:list', () => office.employees());
 ipcMain.handle('employees:identity', (_event, id, settings) => office.editIdentity(id, settings));
 ipcMain.handle('studio:get', () => office.studio());
 ipcMain.handle('office:activity', () => office.activity);
+ipcMain.handle('agents:settings', () => office.agents.get());
+ipcMain.handle('agents:detect', () => office.agents.detect());
+ipcMain.handle('agents:save', (_, input) => office.agents.save(input));
+ipcMain.handle('agents:pick', async () => {
+  const result = await dialog.showOpenDialog({ properties:['openFile'], title:'选择已安装的 Agent CLI' });
+  return result.canceled ? null : result.filePaths[0] ?? null;
+});
 ipcMain.handle('employees:hire', (_event, candidate: Candidate, role: Role) => office.hire(candidate, role));
 ipcMain.handle('employees:hire-all', (_event, candidates: Candidate[], role: Role) =>
   office.hireAll(candidates, role),

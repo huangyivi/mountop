@@ -1,9 +1,10 @@
-import { fixture, withLocalModel } from './runtime-kit.mjs';
+import { fixture } from './runtime-kit.mjs';
 import { cpSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import electron from 'electron';
 import assert from 'node:assert/strict';
+assert(process.argv.includes('--live'), 'Pass --live to send an isolated sample to the local Codex CLI\'s configured model; may incur charges.');
 const { root, source } = await fixture();
 const out = resolve('docs/execution/phase5');
 mkdirSync(out, { recursive: true });
@@ -15,16 +16,14 @@ writeFileSync(
 );
 const snapshot = () => readdirSync(source).sort().map(name => [name,readFileSync(join(source,name),'utf8')]);
 const before = snapshot();
-await withLocalModel(async (config) => {
   async function launch(reopen) {
     const child = spawn(electron, [join(root, 'execution-window.cjs')], {
       stdio: 'inherit',
       env: {
-        HOME: root,
-        PATH: '/usr/bin:/bin:/opt/homebrew/bin',
+        ...process.env,
+        MOUNTOP_DEV: '0',
         MT_PROOF: out,
         MT_REOPEN: reopen ? '1' : '0',
-        MOUNTTOP_LOCAL_PORT: new URL(config.baseUrl).port,
       },
       timeout: 165000,
     });
@@ -34,4 +33,3 @@ await withLocalModel(async (config) => {
   }
   await launch(false);
   await launch(true);
-});

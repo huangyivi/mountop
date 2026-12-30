@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {ExecutionView} from './execution.js';
+import type {AgentDetection, AgentSettings} from '../server/agent-settings.js';
 import art from '../web/public/art/r1/catalog.json';
 import type {
   Activity,
@@ -15,8 +16,13 @@ import type {
 
 const api = {
   art,
+  agentSettings: ():Promise<AgentSettings> => ipcRenderer.invoke('agents:settings'),
+  detectAgents: ():Promise<AgentDetection[]> => ipcRenderer.invoke('agents:detect'),
+  saveAgentSettings: (settings:AgentSettings):Promise<AgentSettings> => ipcRenderer.invoke('agents:save',settings),
+  pickAgentExecutable: ():Promise<string|null> => ipcRenderer.invoke('agents:pick'),
   execution:(projectId?:string,runId?:string):Promise<ExecutionView>=>ipcRenderer.invoke('execution:inspect',projectId,runId),
-  execute:(id:string,goal:string):Promise<string>=>ipcRenderer.invoke('execution:start',{id,goal}),
+  execute:(id:string,goal:string,mode:'team'|'read'|'full'='team'):Promise<string>=>
+    ipcRenderer.invoke('execution:start',{id,goal,readOnly:mode==='read',fullAccess:mode==='full'}),
   control:(id:string,action:'pause'|'resume'|'cancel'):Promise<void>=>ipcRenderer.invoke('execution:control',id,action),
   reveal:(id:string):Promise<void>=>ipcRenderer.invoke('execution:reveal',id),
   onExecution:(refresh:()=>void)=>{

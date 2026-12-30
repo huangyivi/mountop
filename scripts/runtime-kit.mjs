@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 export async function modules() {
   const result = await build({
     stdin: {
-      contents: `export * from './server/db.ts';export * from './server/runtime/agent.ts';export * from './server/runtime/journal.ts';export * from './server/runtime/model.ts';export * from './server/runtime/tools.ts';export * from './server/runtime/workspace.ts';export * from './server/runtime/team.ts';`,
+      contents: `export * from './server/db.ts';export * from './server/runtime/agent.ts';export * from './server/runtime/journal.ts';export * from './server/runtime/model.ts';export * from './server/runtime/tools.ts';export * from './server/runtime/workspace.ts';export * from './server/runtime/team.ts';export * from './server/runtime/local-agent.ts';export * from './server/agent-settings.ts';export * from './electron/agent-settings.ts';export * from './electron/agent-commands.ts';`,
       resolveDir: process.cwd(),
     },
     write: false,

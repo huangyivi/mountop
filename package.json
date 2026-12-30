@@ -1,9 +1,9 @@
 {
-  "name": "mounttop",
+  "name": "mountop",
   "private": true,
   "license": "MIT",
   "version": "0.1.0",
-  "description": "高峰 MountTop — 像素风桌面办公室",
+  "description": "mountop · 高峰 — 像素风 AI 团队办公室",
   "type": "module",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -16,6 +16,7 @@
     "qa:execution": "node scripts/qa-execution.mjs"
   },
   "dependencies": {
+    "acpx": "0.20.0",
     "diff": "^8.0.4",
     "pixi.js": "^8.6.6",
     "react": "^19.2.0",

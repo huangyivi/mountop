@@ -18,8 +18,9 @@ import { ready } from './pixel/art';
 import { Portrait, Icon, Turnaround } from './pixel/sprite';
 import { IdentityEditor } from './pixel/IdentityEditor';
 import { humanError } from './errors';
+import { AgentSettings } from './AgentSettings';
 
-type Modal = 'hire' | 'brief' | 'team' | 'profile' | 'project' | 'activity';
+type Modal = 'hire' | 'brief' | 'team' | 'profile' | 'project' | 'activity' | 'agents';
 export function App() {
   const [employees, setEmployees] = useState<Employee[]>([]),
     [projects, setProjects] = useState<Project[]>([]);
@@ -212,7 +213,7 @@ export function App() {
         <header className="hud">
           <Icon name="mountain.light" />
           <b>
-            MountTop <em>高峰</em>
+            mountop <em>高峰</em>
           </b>
           <button className="team-link" onClick={() => setModal('team')}>
             <Icon name="icon.team" />
@@ -263,6 +264,7 @@ export function App() {
             <Icon name="icon.height" />
             攀登 {peak} m
           </span>
+          <button onClick={() => setModal('agents')} disabled={running} className="agent-settings-link">设置</button>
           <button
             className="sound"
             title={quiet ? '开启操作音' : '静音'}
@@ -292,6 +294,7 @@ export function App() {
       {modal === 'hire' && (
         <HireBoard hasOwner={team.some((e) => e.role === 'owner')} onClose={close} onHired={hired} />
       )}
+      {modal === 'agents' && <AgentSettings close={close} />}
       <div hidden={modal !== 'brief' && modal !== 'project' && modal !== 'activity'}>
         <ChatDock
           employees={team}

@@ -865,3 +865,40 @@ input {
     transition: none !important;
   }
 }
+.agent-settings {
+  width: min(720px, 94vw);
+  max-height: 88vh;
+  overflow: auto;
+}
+.agent-settings > p { padding: 0 18px; }
+.agent-settings-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 0;
+  background: var(--paper);
+}
+.agent-settings form, .agent-detection, .agent-role-grid fieldset {
+  display: grid;
+  gap: 8px;
+}
+.agent-role-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.agent-role-grid fieldset, .agent-role-grid input, .agent-role-grid select {
+  min-width: 0;
+}
+.agent-role-grid input, .agent-role-grid select {
+  width: 100%;
+}
+.agent-detection-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-detection-row div { flex: 1; min-width: 0; }
+.agent-detection-row code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-detection > header { display: flex; justify-content: space-between; align-items: center; }

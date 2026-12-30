@@ -73,6 +73,10 @@ if (step === 'exercise') {
       '["方案评审","交互设计"]',
     );
   }
+  db.exec('CREATE TABLE local_agent_settings (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)');
+  db.prepare('INSERT INTO local_agent_settings VALUES(1,?)').run(JSON.stringify({
+    owner:{kind:'codex',model:''},staff:{kind:'codex',model:''},executables:{codex:path.join(__dirname,'codex-fixture')},
+  }));
   db.close();
 }
 dialog.showOpenDialog = async () => ({
@@ -83,88 +87,49 @@ let gates = [];
 function queue(label, produce) {
   return new Promise((resolve) => gates.push({ label, release: () => resolve(produce()) }));
 }
-function release(name) {
+async function release(name) {
+  const end = Date.now() + 8000;
+  while (!gates.length && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20));
   const gate = gates.shift();
   assert.equal(gate?.label, name);
   gate.release();
 }
-const chat = (text) => ({ choices: [{ delta: { content: text } }] });
-const worker = (text) => ({ type: 'content_block_delta', delta: { type: 'text_delta', text } });
-function stream(chunks, complete) {
-  return new Response(
-    new ReadableStream({
-      start(controller) {
-        function emit(data) {
-          controller.enqueue(
-            new TextEncoder().encode(
-              'data: ' + (typeof data === 'string' ? data : JSON.stringify(data)) + '\n\n',
-            ),
-          );
-        }
-        chunks.forEach(emit);
-        queue('end', () => {
-          if (complete) emit(complete);
-          controller.close();
-        });
-      },
-    }),
-    { headers: { 'Content-Type': 'text/event-stream' } },
-  );
-}
-global.fetch = async (url, init) => {
-  assert.equal(new URL(url).hostname, 'fixture.invalid');
-  const body = JSON.parse(init.body);
-  assert.equal(body.stream, true);
-  const n = report.models.length,
-    owner = [0, 3, 4, 5].includes(n);
-  assert.equal(body.model, owner ? 'gpt-fixture' : 'claude-fixture');
-  assert.equal(new URL(url).pathname, owner ? '/v1/chat/completions' : '/v1/messages');
-  report.models.push(body.model);
-  if (n === 0) {
-    assert.equal(body.messages.at(-1).content, prompt);
-    return queue('owner', () =>
-      stream(
-        [
-          chat(response),
-          chat('\n```json\n['),
-          chat('{"employeeId":"e1","task":"确认页布局"},{"employeeId":"e5","task":"整理边界"}]\n```'),
-        ],
-        '[DONE]',
-      ),
-    );
-  }
-  if (n === 1 || n === 2) {
-    assert.equal(body.messages[0].content, n === 1 ? '确认页布局' : '整理边界');
-    return queue('worker' + n, () =>
-      stream([worker(n === 1 ? '确认页并排展示当前套餐与新套餐。' : '覆盖跨月、退款与重复点击。')], {
-        type: 'message_stop',
-      }),
-    );
-  }
-  if (n === 3)
-    return queue('long', () =>
-      stream(
-        [
-          chat(
-            '长文本阅读测试。\n' +
-              '按时间顺序列出续订条件。\n'.repeat(90) +
-              'X'.repeat(700) +
-              '\n最后一行。\n[]',
-          ),
-        ],
-        '[DONE]',
-      ),
-    );
-  if (n === 4) return queue('broken', () => stream([chat('半截回复不可结算')], null));
-  if (n === 5)
-    return queue('dispatch', () =>
-      stream([chat('请前端先整理确认页。\n[{"employeeId":"e1","task":"整理确认页"}]')], '[DONE]'),
-    );
-  if (n === 6)
-    return queue('worker-error', () =>
-      stream([worker('未完成的内部回复')], { type: 'error', error: { message: '测试流在生成途中断开' } }),
-    );
-  throw Error('Unexpected request');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
+require('node:child_process').spawn = (_cmd, args, options) => {
+  const child = new EventEmitter();
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  const finish = (code) => { child.stdout.end(); child.stderr.end(); child.emit('close', code); };
+  child.kill = () => finish(null);
+  let input = '';
+  child.stdin.on('data', chunk => { input += chunk; });
+  child.stdin.on('end', () => {
+    const n = report.models.length;
+    const model = args[args.indexOf('--model') + 1];
+    assert.equal(model, [0, 3, 4, 5].includes(n) ? 'gpt-6.3-astra' : 'gpt-6.2-sol');
+    assert(!args.some(arg=>arg.includes('model_provider=')));
+    assert.equal(options.env.HOME,process.env.HOME);
+    assert(!input.includes('/isolated/'));
+    report.models.push(model);
+    const history = JSON.parse(input.slice(input.indexOf('\n') + 1));
+    if (n === 0) assert.equal(history.at(-1).content, prompt);
+    if (n === 1 || n === 2) assert.equal(history.at(-1).content, n === 1 ? '确认页布局' : '整理边界');
+    const label = ['owner', 'worker1', 'worker2', 'long', 'broken', 'dispatch', 'worker-error'][n];
+    const text = [
+      response + '\n```json\n[{"employeeId":"e1","task":"确认页布局"},{"employeeId":"e5","task":"整理边界"}]\n```',
+      '确认页并排展示当前套餐与新套餐。', '覆盖跨月、退款与重复点击。',
+      '长文本阅读测试。\n' + '按时间顺序列出续订条件。\n'.repeat(90) + 'X'.repeat(700) + '\n最后一行。\n[]',
+      '半截回复不可结算', '请前端先整理确认页。\n[{"employeeId":"e1","task":"整理确认页"}]', '未完成的内部回复',
+    ][n];
+    queue(label, () => {
+      child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}) + '\n');
+      if (n !== 4 && n !== 6) child.stdout.write('{"type":"turn.completed"}\n');
+      finish(n === 6 ? 1 : 0);
+    });
+  });
+  return child;
 };
 app.on('browser-window-created', (_, win) => {
   const w = win.webContents;
@@ -251,6 +216,9 @@ app.on('browser-window-created', (_, win) => {
   }
   async function run() {
     await wait(`${canvas}?.dataset.boss`);
+    assert.equal(await js('document.title'), 'mountop · 高峰');
+    assert.equal(win.getTitle(), 'mountop · 高峰');
+    assert.match(await js('document.querySelector(".hud > b").textContent'), /^mountop\b/);
     win.focus();
     if (step === 'restart') {
       await button('.toolbar button', '项目');
@@ -262,12 +230,25 @@ app.on('browser-window-created', (_, win) => {
       assert.equal((await messages()).length, 12);
       assert.equal(await js('window.mounttop.studio().then(s=>s.peak)'), report.peak);
       assert.equal(await js('window.mounttop.employees().then(es=>es.length)'), 11);
+      const settings = await js('window.mounttop.agentSettings()');
+      assert.equal(settings.owner.model,'gpt-6.3-astra');
+      assert.equal(settings.staff.model,'gpt-6.2-sol');
       await shot('12-restored');
       check('Cold restart restored selected project, 12 persisted messages, peak and 11 staff');
       fs.writeFileSync(results, JSON.stringify(report, null, 2) + '\n');
       return;
     }
     await shot('01-office');
+    await button('.hud .agent-settings-link');
+    await wait(`document.querySelector('.agent-role-grid select')?.options.length===27`);
+    await button('.agent-settings button','查看全部 27 款');
+    await wait(`document.querySelectorAll('.agent-detection-row').length===27`);
+    await button('.agent-settings button','收起未安装');
+    await button('.agent-settings button','填入 Codex');
+    await shot('13-agent-settings');
+    await button('.agent-settings button','保存');
+    await wait(`!document.querySelector('.agent-settings')`);
+    check('Settings saved local CLI model overrides without an API key');
     // Optional live capture of the Electron content area only. Never record the desktop.
     let capture,
       count = 0,
@@ -369,35 +350,20 @@ app.on('browser-window-created', (_, win) => {
     await close();
     await shot('06-request');
     assert.equal(await js(`${canvas}.dataset.boss`), before);
-    release('owner');
-    await phase('Robin', 'stream');
-    await button('.toolbar button', '交代任务');
-    await wait(`document.querySelector('.owner')?.innerText.includes('不涉及文件变更')`);
-    assert(!(await js(`document.querySelector('.thread').innerText.includes('employeeId')`)));
-    await close();
-    release('end');
+    await release('owner');
     await phase('Avery', 'request');
-    await wait(`document.querySelector('.records')`);
     assert.deepEqual(await js('window.mounttop.activity().then(a=>a.queued)'), ['e5']);
-    release('worker1');
-    await phase('Avery', 'stream');
     await shot('07-stream');
-    const hands = await pixels(297, 143, 21, 12);
-    await wait(
-      `JSON.stringify(Array.from(${canvas}.getContext('2d').getImageData(297,143,21,12).data))!==${JSON.stringify(JSON.stringify(hands))}`,
-    );
-    release('end');
+    await release('worker1');
     await phase('Jordan', 'request');
-    release('worker2');
-    await phase('Jordan', 'stream');
     const reload = new Promise((resolve) => w.once('did-finish-load', resolve));
     w.reload();
     await reload;
-    await phase('Jordan', 'stream');
+    await phase('Jordan', 'request');
     await shot('07b-active-reload');
-    release('end');
+    await release('worker2');
     await phase('Jordan', 'replied');
-    check('Renderer reload during staff stream recovered active identity and terminal state');
+    check('Renderer reload during Codex request recovered active identity and terminal state');
     await button('.toolbar button', '交代任务');
     await wait(`document.querySelectorAll('.records p').length===4`);
     assert(!(await js(`document.querySelector('.records').open`)));
@@ -414,13 +380,11 @@ app.on('browser-window-created', (_, win) => {
     );
     assert.equal(stored[1].body, response);
     check(
-      'Gated native SSE parser → Owner → 2 staff → SQLite, private dispatch hidden, hands animate on output',
+      'Codex JSONL fixture → Owner → 2 staff → SQLite, private dispatch hidden',
     );
     await resize(980, 610);
     await submit('长文本与 URL 换行测试');
-    release('long');
-    await phase('Robin', 'stream');
-    release('end');
+    await release('long');
     await wait(
       `document.querySelectorAll('.turn').length===2&&document.querySelector('.thread').innerText.includes('最后一行')`,
     );
@@ -434,9 +398,7 @@ app.on('browser-window-created', (_, win) => {
     check('Long path, 90 lines + 700 consecutive characters, no horizontal overflow at minimum size');
     report.peak = await js('window.mounttop.studio().then(s=>s.peak)');
     await submit('演示连接中断后的恢复');
-    release('broken');
-    await phase('Robin', 'stream');
-    release('end');
+    await release('broken');
     await phase('Robin', 'error');
     await wait(`document.querySelector('textarea').value.includes('演示连接中断')`);
     await shot('11-failure');
@@ -448,16 +410,12 @@ app.on('browser-window-created', (_, win) => {
     await shot('11b-blocked');
     await button('.work-status');
     await submit('请前端整理确认页');
-    release('dispatch');
-    await phase('Robin', 'stream');
-    release('end');
+    await release('dispatch');
     await phase('Avery', 'request');
-    release('worker-error');
-    await phase('Avery', 'stream');
-    release('end');
+    await release('worker-error');
     await phase('Avery', 'error');
     await wait(
-      `document.querySelector('.work-note').innerText.includes('测试流在生成途中断开')&&document.querySelector('textarea').value==='请前端整理确认页'`,
+      `document.querySelector('.work-note').innerText.includes('Codex CLI 请求失败')&&document.querySelector('textarea').value==='请前端整理确认页'`,
     );
     const failed = await messages();
     assert.equal(failed.length, 12);

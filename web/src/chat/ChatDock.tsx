@@ -38,7 +38,8 @@ function turnsOf(messages: ChatMessage[]) {
 }
 
 export function ChatDock({ employees, projects, activity, execution, mode, onProjects, onClimbed, onClose }: Props) {
-  const [engineering,setEngineering]=useState(false);
+  const [executionMode,setExecutionMode]=useState<'chat'|'team'|'read'|'full'>('chat');
+  const engineering=executionMode!=='chat';
   const [epoch,setEpoch]=useState(0);
   const owner = employees.find((e) => e.role === 'owner');
   const [projectId, setProjectId] = useState(() => {
@@ -109,7 +110,7 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
   useEffect(() => {
     if (!mode) return;
     if(execution?.active&&execution.activeProject){
-      setEngineering(true);if(projectId!==execution.activeProject)select(execution.activeProject);return;
+      setExecutionMode(previous=>previous==='chat'?'team':previous);if(projectId!==execution.activeProject)select(execution.activeProject);return;
     }
     if (mode === 'activity' && activity && projectId !== activity.projectId)
       select(activity.projectId);
@@ -119,7 +120,7 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
     else selector.current?.focus();
   }, [mode]);
   useEffect(()=>{
-    if(execution?.active&&execution.activeProject){setEngineering(true);if(projectId!==execution.activeProject)select(execution.activeProject);}
+    if(execution?.active&&execution.activeProject){setExecutionMode(previous=>previous==='chat'?'team':previous);if(projectId!==execution.activeProject)select(execution.activeProject);}
   },[execution?.active,execution?.activeProject]);
   useLayoutEffect(() => {
     const el = thread.current;
@@ -157,7 +158,7 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
     if(engineering){
       setError('');
       setEpoch(v=>v+1);
-      try{await window.mounttop.execute(project.id,body);write('');}
+      try{await window.mounttop.execute(project.id,body,executionMode);write('');}
       catch(reason){setError(humanError(reason,'副本执行失败'));}
       finally{setPending(false);}
       return;
@@ -215,7 +216,13 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
           <button disabled={busy || creating} onClick={() => setNaming((v) => !v)}>
             {naming ? '取消' : '新项目'}
           </button>
-          <button type="button" className="execution-mode" disabled={busy||creating||naming||!project} aria-pressed={engineering} onClick={()=>{setEngineering(!engineering);setError('');}}>{engineering?'返回沟通':'本地执行'}</button>
+          <select className="execution-mode" aria-label="工作模式" disabled={busy||creating||naming||!project} value={executionMode}
+            onChange={(event)=>{setExecutionMode(event.target.value as typeof executionMode);setError('');}}>
+            <option value="chat">文字沟通</option>
+            <option value="read">只读分析</option>
+            <option value="team">团队隔离执行</option>
+            <option value="full">完全访问</option>
+          </select>
         </div>
         {naming ? (
           <div className="new-project">
@@ -329,13 +336,13 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
                 : ''}
               {failure}
             </span>
-          ) : engineering ? <span>仅本机模型 · 修改隔离副本 · 需独立 QA · 不覆盖原始文件</span>: current ? (
+          ) : engineering ? <span>{executionMode==='read'?'读原项目 · 使用 CLI 只读工具 · 每次须授权':executionMode==='full'?'本地 Agent 直接操作原项目 · 每次须授权':'修改隔离副本 · 需独立 QA · 不覆盖原始文件'}</span>: current ? (
             <span>
               {speaker(current.employeeId)?.name} · {phaseLabels[current.phase]}
               {current.queued.length ? `，另有 ${current.queued.length} 项等待回复` : ''}
             </span>
           ) : (
-            <span>仅生成文字回复 · ⌘ / Ctrl + Enter 发送</span>
+            <span>文字沟通不读取文件。要查看项目，请选择「只读分析」。</span>
           )}
           {!engineering&&!follow && <button onClick={() => setFollow(true)}>回到最新</button>}
         </div>

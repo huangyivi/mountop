@@ -52,17 +52,12 @@ let revealed = '';
 shell.showItemInFolder = (f) => {
   revealed = f;
 };
-const network = global.fetch;
-global.fetch = async (url, options) => {
-  assert(!reopen, 'Cold start must not resend a model request');
-  assert.equal(new URL(url).origin, 'http://127.0.0.1:' + process.env.MOUNTTOP_LOCAL_PORT);
-  return network(url, options);
-};
+if (reopen) require('node:child_process').spawn = () => { throw Error('Cold start must not launch Codex'); };
 function exportEvidence(passed) {
   const data = {
     passed,
     pid: process.pid,
-    model: 'local-qwen3 (Qwen3-4B-Q4_K_M)',
+    model: 'Local Codex CLI configuration',
     goal,
     approvals: db.prepare('select * from agent_approvals').all(),
     runs: db.prepare('select * from agent_runs').all(),
@@ -108,7 +103,7 @@ app.on('browser-window-created', (_, win) => {
     await wait(`document.querySelector('.world')?.dataset.boss`);
     await click('.toolbar .primary');
     if (reopen) {
-      await click('.execution-mode');
+      await js(`(()=>{const el=document.querySelector('.execution-mode');el.value='team';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
       await wait('document.querySelector(".execution .report")');
       const prior = JSON.parse(fs.readFileSync(path.join(proof, 'events.json'), 'utf8'));
       const current = db.prepare('select id,state from agent_runs order by rowid limit 1').get();
@@ -126,7 +121,7 @@ app.on('browser-window-created', (_, win) => {
     await click('.new-project button');
     await click('.new-project .primary');
     await wait(`!document.querySelector('textarea').disabled`);
-    await click('.execution-mode');
+    await js(`(()=>{const el=document.querySelector('.execution-mode');el.value='team';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await input('textarea', goal);
     await click('.dock form button');
     await wait(`document.querySelector('.work-note').innerText.includes('拒绝')`);
@@ -199,7 +194,8 @@ app.on('browser-window-created', (_, win) => {
         .map((a) => a.body)
         .join('\n'),
     );
-    console.log('PASS: real Electron → local model → worker → QA → Owner → file preview');
+    assert(latest.runs.every(run => run.model === 'Codex CLI 默认模型'));
+    console.log('PASS: real Electron → local Codex CLI → worker → QA → Owner → file preview');
   }
   w.once('did-finish-load', () =>
     run()
