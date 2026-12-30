@@ -12,6 +12,8 @@ try {
   writeFileSync(join(root,'codex-fixture'), '#!/bin/sh\nprintf "codex-cli offline-fixture\\n"\n', {mode:0o700});
   for (const part of ['dist-web', 'dist-electron', 'scripts/workspace-window.cjs'])
     cpSync(part, join(root, part.split('/').at(-1)), { recursive: true });
+  spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=blue:s=64x48:r=10:d=1','-c:v','libvpx','-pix_fmt','yuv420p',join(root,'preview.webm')],{stdio:'ignore'});
+  spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=teal:s=64x48:r=10:d=1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',join(root,'preview.mp4')],{stdio:'ignore'});
   for (const step of ['exercise', 'restart']) {
     const run = spawnSync(electron, [join(root, 'workspace-window.cjs')], {
       stdio: 'inherit',

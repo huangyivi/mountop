@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   isActive,
+  attachmentLimits,
   phaseLabels,
   roleLabel,
   type Activity,
+  type Attachment,
   type ChatMessage,
   type Employee,
   type Project,
@@ -13,6 +15,7 @@ import { humanError } from '../errors';
 import { Icon, Portrait } from '../pixel/sprite';
 import {Execution} from './Execution';
 import type { ExecutionView } from '../../../electron/execution';
+import { AttachmentList,RichContent } from './RichContent';
 
 interface Props {
   execution?:ExecutionView;
@@ -27,10 +30,11 @@ interface Props {
 
 // A boss row belongs to the responsible Owner. Keep that binding even after a staff change.
 function turnsOf(messages: ChatMessage[]) {
-  const turns: { request: ChatMessage; reply?: ChatMessage; internal: ChatMessage[] }[] = [];
+  const turns: { request: ChatMessage; reply?: ChatMessage; final?: ChatMessage; internal: ChatMessage[] }[] = [];
   for (const message of messages) {
     const turn = turns.at(-1);
     if (message.role === 'boss' || !turn) turns.push({ request: message, internal: [] });
+    else if (message.role==='owner_final'&&turn.request.employeeId===message.employeeId) turn.final=message;
     else if (message.role === 'owner' && turn.request.employeeId === message.employeeId) turn.reply = message;
     else turn.internal.push(message);
   }
@@ -38,7 +42,7 @@ function turnsOf(messages: ChatMessage[]) {
 }
 
 export function ChatDock({ employees, projects, activity, execution, mode, onProjects, onClimbed, onClose }: Props) {
-  const [executionMode,setExecutionMode]=useState<'chat'|'team'|'read'|'full'>('chat');
+  const [executionMode,setExecutionMode]=useState<'chat'|'team'|'read'|'full'>('full');
   const engineering=executionMode!=='chat';
   const [epoch,setEpoch]=useState(0);
   const owner = employees.find((e) => e.role === 'owner');
@@ -53,6 +57,9 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
   });
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [draftFiles,setDraftFiles]=useState<Record<string,Attachment[]>>({});
+  const [addingFiles,setAddingFiles]=useState(false);
+  const picker=useRef<HTMLInputElement>(null);
   const [live, setLive] = useState<{ id: string; text: string }>();
   const [error, setError] = useState(''),
     [pending, setPending] = useState(false);
@@ -67,6 +74,7 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
     thread = useRef<HTMLDivElement>(null);
   const project = projects.find((p) => p.id === projectId);
   const draft = drafts[projectId] ?? '';
+  const attachments=draftFiles[projectId] ?? [];
   const busy = pending || isActive(activity)||!!execution?.active;
   const current = activity?.projectId === projectId ? activity : null;
   const speaker = (id: string) => employees.find((e) => e.id === id);
@@ -88,6 +96,23 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
   function write(text: string) {
     setDrafts((prev) => ({ ...prev, [projectId]: text }));
   }
+  async function addFiles(files:File[]) {
+    if(!project||busy||addingFiles||!files.length)return;
+    setError('');
+    if(files.length+attachments.length>attachmentLimits.count||files.some(file=>file.size>attachmentLimits.bytes||!file.size)||
+      [...attachments,...files].reduce((sum,file)=>sum+file.size,0)>attachmentLimits.total){
+      setError('最多 8 个附件、单个 20 MB、合计 50 MB；不接受空文件。');return;
+    }
+    setAddingFiles(true);
+    try {
+      for(const file of files){
+        const attachment=await window.mounttop.addAttachment(project.id,{name:file.name,data:new Uint8Array(await file.arrayBuffer())});
+        setDraftFiles(previous=>({...previous,[project.id]:[...(previous[project.id]??[]),attachment]}));
+      }
+    }catch(error){setError(humanError(error,'附件添加失败'));}
+    finally{setAddingFiles(false);}
+  }
+  function clearFiles(){setDraftFiles(previous=>({...previous,[projectId]:[]}));}
   useEffect(() => {
     if (!projectId) return;
     localStorage.setItem('mt.project', projectId);
@@ -109,19 +134,23 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
   }, [projectId, revision]);
   useEffect(() => {
     if (!mode) return;
-    if(execution?.active&&execution.activeProject){
-      setExecutionMode(previous=>previous==='chat'?'team':previous);if(projectId!==execution.activeProject)select(execution.activeProject);return;
+    if (mode === 'activity' && !execution?.active && activity) {
+      setExecutionMode('chat');
+      if (projectId !== activity.projectId) select(activity.projectId);
     }
-    if (mode === 'activity' && activity && projectId !== activity.projectId)
-      select(activity.projectId);
     if (mode === 'project' && !projects.length) setNaming(true);
     if (mode === 'brief') setNaming(false);
     if (mode === 'brief' && owner && project) input.current?.focus();
     else selector.current?.focus();
   }, [mode]);
-  useEffect(()=>{
-    if(execution?.active&&execution.activeProject){setExecutionMode(previous=>previous==='chat'?'team':previous);if(projectId!==execution.activeProject)select(execution.activeProject);}
-  },[execution?.active,execution?.activeProject]);
+  useEffect(() => {
+    if (execution?.activeMode && execution.activeProject) {
+      setExecutionMode(execution.activeMode);
+      if (projectId !== execution.activeProject) select(execution.activeProject);
+    } else if (isActive(activity)) {
+      setExecutionMode('chat');
+    }
+  }, [execution?.activeMode, execution?.activeProject, activity?.phase]);
   useLayoutEffect(() => {
     const el = thread.current;
     if (mode && el && follow) el.scrollTop = el.scrollHeight;
@@ -150,16 +179,17 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
     }
   }
   async function send() {
-    if (!owner || !project?.folder || !draft.trim() || busy || naming) return;
+    if (!owner || !project?.folder || (!draft.trim()&&!attachments.length) || busy || naming || addingFiles) return;
     const body = draft.trim();
+    const ids=attachments.map(file=>file.id);
     setPending(true);
     setFollow(true);
     setLive(undefined);
     if(engineering){
       setError('');
       setEpoch(v=>v+1);
-      try{await window.mounttop.execute(project.id,body,executionMode);write('');}
-      catch(reason){setError(humanError(reason,'副本执行失败'));}
+      try{await window.mounttop.execute(project.id,body,executionMode,ids);write('');clearFiles();}
+      catch(reason){setError(humanError(reason,'项目任务执行失败'));}
       finally{setPending(false);}
       return;
     }
@@ -176,9 +206,9 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
             id: event.employeeId,
             text: (old?.id === event.employeeId ? old.text : '') + event.text,
           }));
-        else if (event.type === 'done') onClimbed(event.peakGain, event.peak);
+        else if (event.type === 'done'){clearFiles();onClimbed(event.peakGain, event.peak);}
         else fail(event.message);
-      });
+      },ids);
     } catch (reason) {
       fail(humanError(reason, '请求失败'));
     } finally {
@@ -218,10 +248,10 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
           </button>
           <select className="execution-mode" aria-label="工作模式" disabled={busy||creating||naming||!project} value={executionMode}
             onChange={(event)=>{setExecutionMode(event.target.value as typeof executionMode);setError('');}}>
-            <option value="chat">文字沟通</option>
-            <option value="read">只读分析</option>
-            <option value="team">团队隔离执行</option>
-            <option value="full">完全访问</option>
+            <option value="read">只读分析 · 读项目文件</option>
+            <option value="full">读写原项目 · 完全访问</option>
+            <option value="team">团队隔离执行 · 修改副本</option>
+            <option value="chat">文字沟通 · 不读文件</option>
           </select>
         </div>
         {naming ? (
@@ -268,7 +298,7 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
               <p>文件夹仅用于关联路径。当前团队提供文字方案，不读取或修改文件。</p>
             </div>
           )}
-          {turns.map(({ request, reply, internal }, idx) => {
+          {turns.map(({ request, reply, final, internal }, idx) => {
             const streaming = idx === turns.length - 1 ? stream : undefined;
             const visible =
               reply?.body ??
@@ -276,15 +306,16 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
             const worker = streaming && streaming.id !== request.employeeId ? streaming : null;
             return (
               <section key={request.id} className="turn">
-                <p className="boss">
+                <div className="boss">
                   <b>高峰</b>
-                  {request.body}
-                </p>
+                  <RichContent body={request.body} project={projectId}/>
+                  <AttachmentList project={projectId} files={request.attachments}/>
+                </div>
                 {visible && (
-                  <p className="owner">
+                  <div className="owner">
                     <b>{speaker(request.employeeId)?.name ?? '原技术负责人'} · 技术负责人</b>
-                    {visible}
-                  </p>
+                    <RichContent body={visible} project={projectId}/>
+                  </div>
                 )}
                 {!reply && (!busy || idx < turns.length - 1) && (
                   <small className="unanswered">未记录完整回复</small>
@@ -302,28 +333,29 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
                     {internal.map((m, i) => {
                       const person = speaker(m.employeeId);
                       return (
-                        <p key={m.id}>
+                        <div className="internal-message" key={m.id}>
                           <b>
                             {m.role === 'owner' ? '派工给 · ' : '内部回复 · '}
                             {person ? `${person.name} · ${roleLabel[person.role]}` : '离职员工'}
                           </b>
-                          {m.body}
+                          <RichContent body={m.body} project={projectId}/>
                           {m.role === 'owner' &&
                             i === internal.length - 1 &&
                             (!busy || idx < turns.length - 1) && (
                               <small className="unanswered">未记录完整回复</small>
                             )}
-                        </p>
+                        </div>
                       );
                     })}
                     {worker && (
-                      <p>
+                      <div className="internal-message">
                         <b>内部回复 · {speaker(worker.id)?.name}</b>
-                        {worker.text}
-                      </p>
+                        <RichContent body={worker.text} project={projectId}/>
+                      </div>
                     )}
                   </details>
                 )}
+                {final&&<div className="owner owner-final"><b>{speaker(final.employeeId)?.name ?? '技术负责人'} · 最终结论</b><RichContent body={final.body} project={projectId}/></div>}
               </section>
             );
           })}
@@ -336,22 +368,31 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
                 : ''}
               {failure}
             </span>
-          ) : engineering ? <span>{executionMode==='read'?'读原项目 · 使用 CLI 只读工具 · 每次须授权':executionMode==='full'?'本地 Agent 直接操作原项目 · 每次须授权':'修改隔离副本 · 需独立 QA · 不覆盖原始文件'}</span>: current ? (
+          ) : engineering ? <span>{executionMode==='read'?'可以读取项目文件，不会写入。要修改文件，请切换到「读写原项目」。':executionMode==='full'?'可以读取和修改原项目文件；每次提交都须授权。':'修改隔离副本 · 需独立 QA · 不覆盖原始文件'}</span>: current && isActive(current) ? (
             <span>
               {speaker(current.employeeId)?.name} · {phaseLabels[current.phase]}
               {current.queued.length ? `，另有 ${current.queued.length} 项等待回复` : ''}
             </span>
           ) : (
-            <span>文字沟通不读取文件。要查看项目，请选择「只读分析」。</span>
+            <>
+              <span>文字沟通不会读取或修改文件。</span>
+              <button type="button" disabled={busy||!project||naming} onClick={()=>{setExecutionMode('read');setError('');}}>切换到只读分析</button>
+              <button type="button" disabled={busy||!project||naming} onClick={()=>{setExecutionMode('full');setError('');}}>切换到读写原项目</button>
+            </>
           )}
           {!engineering&&!follow && <button onClick={() => setFollow(true)}>回到最新</button>}
         </div>
+        <AttachmentList project={projectId} files={attachments} remove={busy?undefined:id=>setDraftFiles(previous=>({...previous,[projectId]:(previous[projectId]??[]).filter(file=>file.id!==id)}))}/>
         <form
+          onDragOver={event=>{if(event.dataTransfer.types.includes('Files'))event.preventDefault();}}
+          onDrop={event=>{if(event.dataTransfer.files.length){event.preventDefault();void addFiles(Array.from(event.dataTransfer.files));}}}
           onSubmit={(e) => {
             e.preventDefault();
             void send();
           }}
         >
+          <input ref={picker} type="file" multiple hidden onChange={event=>{void addFiles(Array.from(event.currentTarget.files??[]));event.currentTarget.value='';}}/>
+          <button type="button" className="attach-button" disabled={!project||busy||addingFiles||naming} onClick={()=>picker.current?.click()} title="也可粘贴图片或拖入文件">上传文件</button>
           <textarea
             ref={input}
             value={draft}
@@ -359,6 +400,10 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
             disabled={!owner || !project?.folder || naming||engineering&&busy}
             placeholder={owner ? `给 ${owner.name} 写下目标和验收要求` : '先招聘技术负责人'}
             onChange={(e) => write(e.target.value)}
+            onPaste={event=>{
+              const files=Array.from(event.clipboardData.files);
+              if(files.length){event.preventDefault();void addFiles(files);}
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -369,9 +414,9 @@ export function ChatDock({ employees, projects, activity, execution, mode, onPro
           <button
             className="primary"
             type="submit"
-            disabled={!owner || busy || naming || !project?.folder || !draft.trim()}
+            disabled={!owner || busy || naming || addingFiles || !project?.folder || (!draft.trim()&&!attachments.length)}
           >
-            {busy ? '处理中…' : engineering?'交给负责人执行':'交代'}
+            {busy ? '处理中…' : executionMode==='full' ? '授权并执行' : executionMode==='read' ? '授权并分析' : engineering ? '交给负责人执行' : '交代'}
           </button>
         </form>
       </aside>

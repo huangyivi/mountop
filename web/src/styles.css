@@ -867,19 +867,26 @@ input {
 }
 .agent-settings {
   width: min(720px, 94vw);
-  max-height: 88vh;
-  overflow: auto;
+  height: min(680px, 88dvh);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
 }
-.agent-settings > p { padding: 0 18px; }
+.agent-settings > .bar { position: static; }
+.agent-settings > form { position: static; min-height: 0; padding: 0; border: 0; gap: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; align-items: stretch; }
+.agent-settings-scroll { min-height: 0; overflow-y: auto; display: grid; gap: 10px; padding: 14px 18px; }
 .agent-settings-actions {
-  position: sticky;
-  bottom: 0;
   display: flex;
   justify-content: flex-end;
-  padding: 8px 0;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 10px 18px;
+  border-top: 1px solid #cbd8cf;
   background: var(--paper);
 }
-.agent-settings form, .agent-detection, .agent-role-grid fieldset {
+.agent-model-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.agent-detection, .agent-role-grid fieldset {
   display: grid;
   gap: 8px;
 }
@@ -902,3 +909,22 @@ input {
 .agent-detection-row div { flex: 1; min-width: 0; }
 .agent-detection-row code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-detection > header { display: flex; justify-content: space-between; align-items: center; }
+.markdown { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.markdown p { margin: .4em 0; white-space: pre-wrap; }
+.markdown h1, .markdown h2, .markdown h3 { margin: .5em 0 .25em; }
+.markdown ul, .markdown ol { padding-left: 1.5rem; }
+.markdown code { padding: .12em .25em; background: #dce9e5; }
+.markdown pre { overflow: auto; max-height: 32vh; padding: .7rem; background: #dce9e5; border-radius: 5px; }
+.markdown pre code { padding: 0; }
+.markdown table { display: block; overflow: auto; border-collapse: collapse; }
+.markdown td, .markdown th { padding: .3rem .5rem; border: 1px solid #a3baba; }
+.markdown img, .markdown video, .attachment-list img, .attachment-list video { display: block; max-width: 100%; max-height: 34vh; border-radius: 5px; }
+.attachment-list { list-style: none; padding: .4rem 1rem; display: flex; gap: .55rem; flex-wrap: wrap; margin: 0; }
+.attachment-list li { max-width: 220px; min-width: 0; padding: .35rem; border: 1px solid #a3baba; border-radius: 5px; }
+.attachment-list img, .attachment-list video { max-height: 120px; }
+.dock > .attachment-list { overflow: auto; max-height: 19vh; flex: none; }
+.attachment-list small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.attachment-draft button { padding: 1px 5px; font-size: 12px; }
+.turn > .owner-final { border: 1px solid #80abab; }
+.records .internal-message { padding: .6rem 0; }
+.media-error { color: #913b35; }

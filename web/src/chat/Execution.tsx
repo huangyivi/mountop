@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ExecutionView } from '../../../electron/execution';
 import type { Activity, Employee, WorkPhase } from '../../../server/types';
 import { humanError } from '../errors';
+import { AttachmentList,RichContent } from './RichContent';
 
 export function useExecution(project?: string, run?: string) {
   const [data, setData] = useState<ExecutionView>();
@@ -94,6 +95,7 @@ export function Execution({
   const reportArtifact = data.artifacts.find((a) => a.kind === 'report' && a.taskId === data.id);
   const report = reportArtifact && JSON.parse(reportArtifact.body);
   const files = data.artifacts.filter((a) => a.taskId === data.id && a.kind === 'source');
+  const attachments=data.artifacts.find(a=>a.taskId===data.id&&a.kind==='attachments');
   const operate = (promise: Promise<void>) => promise.catch((e) => setError(humanError(e, '操作失败')));
   return (
     <div className="execution">
@@ -142,12 +144,13 @@ export function Execution({
           {report && (
             <section className="report">
               <b>{report.native ? (report.readOnly?'负责人汇报 · 只读分析':'负责人汇报 · 完全访问') : '负责人汇报 · 副本待老板验收'}</b>
-              <p>{report.summary}</p>
+              <RichContent project={project} body={report.summary}/>
               {report.native ? <small>实际命令和结果见下方执行证据。</small> : <small>
                 独立 QA：{report.qa?.accepted ? '通过' : '未执行'} · 集成测试退出码 {report.tests?.exitCode}
               </small>}
             </section>
           )}
+          {attachments&&<AttachmentList project={project} files={JSON.parse(attachments.body)}/>}
           {data.tasks.map((t) => (
             <p key={t.id}>
               {staff(t.employeeId)} · {t.title} · {labels[t.state]}（第 {t.attempt} 次）

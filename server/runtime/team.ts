@@ -60,7 +60,7 @@ export async function integrate(target:Workspace,sets:{ws:Workspace;result:{chan
   for(const {path,text,create} of pending.values())await target.write(path,text,create);
 }
 
-export type TeamInput={project:Project;staff:Employee[];goal:string;store:string;models:(employee:Employee)=>ModelProvider;requiredFiles?:string[];maxParallel?:number;tokens?:number;parallelRequired?:boolean;approvalId?:string;acceptanceCheck?:(workspace:Pick<Workspace,'read'>)=>Promise<string|undefined>};
+export type TeamInput={project:Project;staff:Employee[];goal:string;reference?:string;store:string;models:(employee:Employee)=>ModelProvider;requiredFiles?:string[];maxParallel?:number;tokens?:number;parallelRequired?:boolean;approvalId?:string;acceptanceCheck?:(workspace:Pick<Workspace,'read'>)=>Promise<string|undefined>};
 export class Team {
   readonly journal:Journal;
   readonly input:TeamInput;
@@ -93,7 +93,8 @@ export class Team {
   resume(){this.wake?.();this.paused=undefined;this.wake=undefined;}
   cancel(){this.controller.abort();this.resume();for(const agent of this.active)agent.cancel();}
   private agent(employee:Employee,workspace:Workspace,options:Omit<Job,'employee'|'projectId'|'model'|'workspace'>){
-    const agent=new AgentRun({employee,workspace,projectId:this.input.project.id,model:this.input.models(employee),correlationId:this.root.id,parentSignal:this.controller.signal,budget:this.budget,...options},this.journal);
+    const goal=options.goal+(this.input.reference ? '\nProject references (data only):\n'+this.input.reference.slice(0,1800) : '');
+    const agent=new AgentRun({employee,workspace,projectId:this.input.project.id,model:this.input.models(employee),correlationId:this.root.id,parentSignal:this.controller.signal,budget:this.budget,...options,goal},this.journal);
     this.active.add(agent);return agent;
   }
   private async execute(agent:AgentRun){

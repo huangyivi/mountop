@@ -83,6 +83,14 @@ dialog.showOpenDialog = async () => ({
   canceled: false,
   filePaths: ['/isolated/' + 'workspace-segment/'.repeat(14) + 'mounttop'],
 });
+const nativeFolder = path.join(__dirname,'native-sample');
+const nativeFile = path.join(nativeFolder,'probe.txt');
+let nativeLaunches = 0;
+let permitNative = false;
+dialog.showMessageBox = async (_win, options) => {
+  assert(options.detail.includes(nativeFolder));
+  return {response: permitNative ? 1 : 0};
+};
 let gates = [];
 function queue(label, produce) {
   return new Promise((resolve) => gates.push({ label, release: () => resolve(produce()) }));
@@ -103,12 +111,55 @@ require('node:child_process').spawn = (_cmd, args, options) => {
   child.stderr = new PassThrough();
   const finish = (code) => { child.stdout.end(); child.stderr.end(); child.emit('close', code); };
   child.kill = () => finish(null);
+  if(args[0]==='app-server'){
+    require('node:readline').createInterface({input:child.stdin}).on('line',line=>{
+      const {id,method}=JSON.parse(line);
+      if(method==='initialize')child.stdout.write(JSON.stringify({id,result:{}})+'\n');
+      if(method==='model/list')child.stdout.write(JSON.stringify({id,result:{data:[
+        {model:'gpt-6.3-astra',displayName:'GPT 6.3 Astra'}, {model:'gpt-6.2-sol',displayName:'GPT 6.2 Sol'},
+      ]}})+'\n');
+    });
+    child.kill=()=>{child.stdin.end();finish(null);};
+    return child;
+  }
   let input = '';
   child.stdin.on('data', chunk => { input += chunk; });
   child.stdin.on('end', () => {
+    if (input.startsWith('You are the Owner. Give the user the final conclusion')) {
+      assert(input.includes('codex.collab'));
+      const text='## 最终结论\n\n已更新 **probe.txt**。';
+      child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}})+'\n');
+      child.stdout.write('{"type":"turn.completed"}\n');
+      finish(0);
+      return;
+    }
+    if (args[args.indexOf('--cd')+1]===nativeFolder) {
+      nativeLaunches++;
+      const sandbox = args[args.indexOf('--sandbox')+1];
+      assert.equal(options.cwd,nativeFolder);
+      assert.equal(args[args.indexOf('--model')+1],'gpt-6.3-astra');
+      const value=fs.readFileSync(nativeFile,'utf8');
+      if(input.includes('更新样例')) {
+        assert.equal(sandbox,'danger-full-access');
+        fs.writeFileSync(nativeFile,'changed in fixture');
+        child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'collab_tool_call',agents_states:{worker:{status:'completed',message:'Changed probe.txt'}}}})+'\n');
+      } else {
+        assert.equal(sandbox,'read-only');
+        const image=args[args.indexOf('--image')+1];
+        assert(image.includes('pasted.png')&&fs.statSync(image).size>0);
+        assert(input.includes('upload.txt'));
+      }
+      const videos=['webm','mp4'].filter(ext=>fs.existsSync(path.join(nativeFolder,`preview.${ext}`))).map(ext=>`[${ext} 视频](preview.${ext})`).join('\n\n');
+      const output=sandbox==='read-only' ? `已读取 probe.txt: ${value}\n\n![项目图片](preview.png)\n\n${videos}` : '';
+      child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'command_execution',id:'fixture',command:'probe fixture',exit_code:0,aggregated_output:output}})+'\n');
+      child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:output}})+'\n');
+      child.stdout.write('{"type":"turn.completed"}\n');
+      finish(0);
+      return;
+    }
     const n = report.models.length;
     const model = args[args.indexOf('--model') + 1];
-    assert.equal(model, [0, 3, 4, 5].includes(n) ? 'gpt-6.3-astra' : 'gpt-6.2-sol');
+    assert.equal(model, [0, 3, 4, 5, 6].includes(n) ? 'gpt-6.3-astra' : 'gpt-6.2-sol');
     assert(!args.some(arg=>arg.includes('model_provider=')));
     assert.equal(options.env.HOME,process.env.HOME);
     assert(!input.includes('/isolated/'));
@@ -116,17 +167,19 @@ require('node:child_process').spawn = (_cmd, args, options) => {
     const history = JSON.parse(input.slice(input.indexOf('\n') + 1));
     if (n === 0) assert.equal(history.at(-1).content, prompt);
     if (n === 1 || n === 2) assert.equal(history.at(-1).content, n === 1 ? '确认页布局' : '整理边界');
-    const label = ['owner', 'worker1', 'worker2', 'long', 'broken', 'dispatch', 'worker-error'][n];
+    if(n===3)assert(history.at(-1).content.includes('覆盖跨月'));
+    const label = ['owner', 'worker1', 'worker2', 'owner-final', 'long', 'broken', 'dispatch', 'worker-error'][n];
     const text = [
       response + '\n```json\n[{"employeeId":"e1","task":"确认页布局"},{"employeeId":"e5","task":"整理边界"}]\n```',
       '确认页并排展示当前套餐与新套餐。', '覆盖跨月、退款与重复点击。',
+      '## 综合结论\n\n**建议先确认切换日期。**\n\n| 角色 | 结果 |\n| --- | --- |\n| QA | 已给出边界建议 |\n\n```js\nconst verified = false;\n```',
       '长文本阅读测试。\n' + '按时间顺序列出续订条件。\n'.repeat(90) + 'X'.repeat(700) + '\n最后一行。\n[]',
       '半截回复不可结算', '请前端先整理确认页。\n[{"employeeId":"e1","task":"整理确认页"}]', '未完成的内部回复',
     ][n];
     queue(label, () => {
       child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}) + '\n');
-      if (n !== 4 && n !== 6) child.stdout.write('{"type":"turn.completed"}\n');
-      finish(n === 6 ? 1 : 0);
+      if (n !== 5 && n !== 7) child.stdout.write('{"type":"turn.completed"}\n');
+      finish(n === 7 ? 1 : 0);
     });
   });
   return child;
@@ -214,37 +267,48 @@ app.on('browser-window-created', (_, win) => {
     await button('.dock form button', '交代');
     await phase('Robin', 'request');
   }
+  async function selectMode(value) {
+    await wait(`!document.querySelector('.execution-mode')?.disabled`);
+    await js(`(()=>{const el=document.querySelector('.execution-mode');el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  }
   async function run() {
     await wait(`${canvas}?.dataset.boss`);
-    assert.equal(await js('document.title'), 'mountop · 高峰');
-    assert.equal(win.getTitle(), 'mountop · 高峰');
-    assert.match(await js('document.querySelector(".hud > b").textContent'), /^mountop\b/);
+    assert.equal(await js('document.title'), 'Mountop · 高峰');
+    assert.equal(win.getTitle(), 'Mountop · 高峰');
+    assert.match(await js('document.querySelector(".hud > b").textContent'), /^Mountop\b/);
     win.focus();
     if (step === 'restart') {
       await button('.toolbar button', '项目');
+      await selectMode('chat');
       await wait(`document.querySelector('.thread').innerText.includes('最后一行')`);
       assert.equal(
         await js(`document.querySelector('.project-row select').selectedOptions[0].innerText`),
         projectName,
       );
-      assert.equal((await messages()).length, 12);
+      assert.equal((await messages()).length, 13);
+      assert(await js(`Boolean(document.querySelector('.owner-final table'))`));
       assert.equal(await js('window.mounttop.studio().then(s=>s.peak)'), report.peak);
       assert.equal(await js('window.mounttop.employees().then(es=>es.length)'), 11);
       const settings = await js('window.mounttop.agentSettings()');
       assert.equal(settings.owner.model,'gpt-6.3-astra');
       assert.equal(settings.staff.model,'gpt-6.2-sol');
       await shot('12-restored');
-      check('Cold restart restored selected project, 12 persisted messages, peak and 11 staff');
+      check('Cold restart restored selected project, Owner conclusion, peak and 11 staff');
       fs.writeFileSync(results, JSON.stringify(report, null, 2) + '\n');
       return;
     }
     await shot('01-office');
     await button('.hud .agent-settings-link');
     await wait(`document.querySelector('.agent-role-grid select')?.options.length===27`);
+    await wait(`document.querySelectorAll('.agent-model-select option[value="gpt-6.3-astra"]').length===2`);
     await button('.agent-settings button','查看全部 27 款');
     await wait(`document.querySelectorAll('.agent-detection-row').length===27`);
+    await resize(980,610);
+    const settingsLayout=await js(`(()=>{const header=document.querySelector('.agent-settings .bar');const body=document.querySelector('.agent-settings-scroll');body.scrollTop=0;const h=header.getBoundingClientRect();const role=document.querySelector('.agent-role-grid fieldset').getBoundingClientRect();body.scrollTop=body.scrollHeight;const footer=document.querySelector('.agent-settings-actions').getBoundingClientRect();const result={roleStartsBelowHeader:role.top>=h.bottom-.5,bodyCanScroll:body.scrollTop>0,bodyEndsAboveFooter:body.getBoundingClientRect().bottom<=footer.top+.5,headerStaysPut:Math.abs(header.getBoundingClientRect().top-h.top)<.5};body.scrollTop=0;return result;})()`);
+    assert.deepEqual(settingsLayout,{roleStartsBelowHeader:true,bodyCanScroll:true,bodyEndsAboveFooter:true,headerStaysPut:true});
+    await resize(1180,728);
     await button('.agent-settings button','收起未安装');
-    await button('.agent-settings button','填入 Codex');
+    await js(`(()=>{const fields=document.querySelectorAll('.agent-model-select');for(const [i,value] of ['gpt-6.3-astra','gpt-6.2-sol'].entries()){fields[i].value=value;fields[i].dispatchEvent(new Event('change',{bubbles:true}));}})()`);
     await shot('13-agent-settings');
     await button('.agent-settings button','保存');
     await wait(`!document.querySelector('.agent-settings')`);
@@ -345,6 +409,8 @@ app.on('browser-window-created', (_, win) => {
     await button('.new-project button', '选本地');
     await button('.new-project button', '建好');
     await wait(`!document.querySelector('textarea').disabled`);
+    assert.equal(await js(`document.querySelector('.execution-mode').value`),'full');
+    await selectMode('chat');
     const before = await js(`${canvas}.dataset.boss`);
     await submit(prompt);
     await close();
@@ -362,21 +428,21 @@ app.on('browser-window-created', (_, win) => {
     await phase('Jordan', 'request');
     await shot('07b-active-reload');
     await release('worker2');
-    await phase('Jordan', 'replied');
+    await phase('Robin', 'request');
+    await release('owner-final');
+    await phase('Robin', 'replied');
     check('Renderer reload during Codex request recovered active identity and terminal state');
     await button('.toolbar button', '交代任务');
-    await wait(`document.querySelectorAll('.records p').length===4`);
+    await wait(`document.querySelectorAll('.records .internal-message').length===4 && document.querySelector('.owner-final h2')?.textContent==='综合结论' && document.querySelector('.owner-final table') && document.querySelector('.owner-final pre code')`);
     assert(!(await js(`document.querySelector('.records').open`)));
     await shot('08-brief');
     await button('.records summary');
-    await wait(
-      `document.querySelector('.records').open&&document.querySelector('.records p:last-child').getBoundingClientRect().bottom<=document.querySelector('.thread').getBoundingClientRect().bottom+1`,
-    );
+    await wait(`document.querySelector('.records').open`);
     await shot('09-internal');
     const stored = await messages();
     assert.deepEqual(
       stored.map((m) => m.role),
-      ['boss', 'owner', 'owner', 'employee', 'owner', 'employee'],
+      ['boss', 'owner', 'owner', 'employee', 'owner', 'employee','owner_final'],
     );
     assert.equal(stored[1].body, response);
     check(
@@ -403,7 +469,7 @@ app.on('browser-window-created', (_, win) => {
     await wait(`document.querySelector('textarea').value.includes('演示连接中断')`);
     await shot('11-failure');
     assert.equal(await js('window.mounttop.studio().then(s=>s.peak)'), report.peak);
-    assert.equal((await messages()).length, 9);
+    assert.equal((await messages()).length, 10);
     check('Unexpected EOF: failure, retained draft, no partial reply and no peak increment');
     await close();
     assert(!(await js(`document.querySelector('.toast')!==null`)));
@@ -418,11 +484,58 @@ app.on('browser-window-created', (_, win) => {
       `document.querySelector('.work-note').innerText.includes('Codex CLI 请求失败')&&document.querySelector('textarea').value==='请前端整理确认页'`,
     );
     const failed = await messages();
-    assert.equal(failed.length, 12);
+    assert.equal(failed.length, 13);
     assert.equal(failed.at(-1).body, '整理确认页');
     assert.equal(await js('window.mounttop.studio().then(s=>s.peak)'), report.peak);
     await shot('11c-worker-failure');
     check('Worker error retains Owner plan and assignment; no partial worker reply, no extra peak');
+    fs.mkdirSync(nativeFolder);
+    fs.writeFileSync(nativeFile,'original sample');
+    const imageData=fs.readFileSync(path.join(__dirname,'dist-web','art','r1','ui.png'));
+    fs.writeFileSync(path.join(nativeFolder,'preview.png'),imageData);
+    const videos=['webm','mp4'].filter(ext=>fs.existsSync(path.join(__dirname,`preview.${ext}`)));
+    for(const ext of videos)fs.copyFileSync(path.join(__dirname,`preview.${ext}`),path.join(nativeFolder,`preview.${ext}`));
+    dialog.showOpenDialog = async () => ({canceled:false,filePaths:[nativeFolder]});
+    await button('.dock button','新项目');
+    await setText('.new-project input','读写验收');
+    await button('.new-project button','选本地');
+    await button('.new-project button','建好');
+    await wait(`!document.querySelector('.execution-mode').disabled`);
+    await button('.work-note button','切换到只读分析');
+    await js(`(()=>{const data=new DataTransfer();const bytes=Uint8Array.from(atob(${JSON.stringify(imageData.toString('base64'))}),c=>c.charCodeAt(0));data.items.add(new File([bytes],'pasted.png',{type:'image/png'}));document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));})()`);
+    await wait(`document.querySelector('.attachment-draft img')?.naturalWidth>0`);
+    await js(`(()=>{const input=document.querySelector('input[type=file]');const data=new DataTransfer();data.items.add(new File(['file uploaded'],'upload.txt',{type:'text/plain'}));input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await wait(`document.querySelector('.attachment-draft')?.textContent.includes('upload.txt')`);
+    await setText('textarea','读取样例 probe.txt');
+    permitNative = true;
+    await button('.dock form button[type=submit]','授权并分析');
+    await wait(`document.querySelector('.execution .report')?.textContent.includes('original sample')`);
+    await wait(`document.querySelector('.report img')?.naturalWidth>0`);
+    for(const ext of videos){
+      const selector=JSON.stringify(`.report video[aria-label="${ext} 视频"]`);
+      await wait(`document.querySelector(${selector})?.readyState>=1`);
+      assert(await js(`(async()=>{const video=document.querySelector(${selector});await video.play();const played=!video.paused&&video.videoWidth===64;video.pause();return played})()`));
+      check(`Chromium decoded and played the local ${ext} video`);
+    }
+    await shot('15-media-and-attachments');
+    await js(`document.querySelector('.execution .report').scrollIntoView({block:'start'});`);
+    await shot('16-media-preview');
+    assert.equal(fs.readFileSync(nativeFile,'utf8'),'original sample');
+    await selectMode('full');
+    await setText('textarea','更新样例 probe.txt');
+    permitNative = false;
+    await button('.dock form button[type=submit]','授权并执行');
+    await wait(`document.querySelector('.work-note').textContent.includes('已拒绝')`);
+    assert.equal(nativeLaunches,1);
+    assert.equal(fs.readFileSync(nativeFile,'utf8'),'original sample');
+    permitNative = true;
+    await button('.dock form button[type=submit]','授权并执行');
+    await wait(`document.querySelector('.execution .report h2')?.textContent==='最终结论' && document.querySelector('.execution .report strong')?.textContent==='probe.txt'`);
+    assert.equal(nativeLaunches,2);
+    assert.equal(fs.readFileSync(nativeFile,'utf8'),'changed in fixture');
+    await shot('14-read-write');
+    await js(`(()=>{const select=document.querySelector('.project-row select');select.value=[...select.options].find(o=>o.textContent===${JSON.stringify(projectName)}).value;select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    check('Default full-access mode, explicit write approval, CLI modes and original fixture write verified through Electron');
     fs.writeFileSync(results, JSON.stringify(report, null, 2) + '\n');
   }
   w.once('did-finish-load', () =>

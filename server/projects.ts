@@ -13,9 +13,10 @@ interface MessageRow {
   id: string;
   project_id: string;
   employee_id: string;
-  role: 'boss' | 'owner' | 'employee';
+  role: ChatMessage['role'];
   body: string;
   created_at: string;
+  attachments: string | null;
 }
 
 export function listProjects(db: SqlDatabase): Project[] {
@@ -87,8 +88,8 @@ export function insertMessage(
   const message: ChatMessage = { ...input, id: makeId('msg'), createdAt: now.toISOString() };
   db.run(
     `
-    INSERT INTO messages (id, project_id, employee_id, role, body, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO messages (id, project_id, employee_id, role, body, created_at, attachments)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
   `,
     message.id,
     message.projectId,
@@ -96,6 +97,7 @@ export function insertMessage(
     message.role,
     message.body,
     message.createdAt,
+    message.attachments?.length ? JSON.stringify(message.attachments) : null,
   );
   return message;
 }
@@ -118,5 +120,6 @@ function toMessage(row: MessageRow): ChatMessage {
     role: row.role,
     body: row.body,
     createdAt: row.created_at,
+    ...(row.attachments ? { attachments:JSON.parse(row.attachments) } : {}),
   };
 }

@@ -17,7 +17,7 @@ export function hireUserPrompt(role: Role, takenNames: string[] = []): string {
   const taken = takenNames.length
     ? `这些名字已经在职，不能再用，也不能只改一个字：${takenNames.join('、')}。`
     : '';
-  return `公司中文名是高峰，品牌名是 mountop。老板叫高峰，只跟技术 owner 对接。办公室文化是勇攀高峰。这次招的职位是${roleLabel[role]}。三个人都得像能干这个职位，姓名、履历、专长都不能重复。${taken}不要提到任何其他产品或工作台。`;
+  return `公司中文名是高峰，品牌名是 Mountop。老板叫高峰，只跟技术 owner 对接。办公室文化是勇攀高峰。这次招的职位是${roleLabel[role]}。三个人都得像能干这个职位，姓名、履历、专长都不能重复。${taken}不要提到任何其他产品或工作台。`;
 }
 
 export function workSystemPrompt(

@@ -61,10 +61,14 @@ export interface ChatMessage {
   id: string;
   projectId: string;
   employeeId: string;
-  role: 'boss' | 'owner' | 'employee';
+  role: 'boss' | 'owner' | 'employee' | 'owner_final';
   body: string;
   createdAt: string;
+  attachments?: Attachment[];
 }
+
+export type Attachment = { id:string; name:string; mime:string; size:number };
+export const attachmentLimits = { count:8, bytes:20*1024*1024, total:50*1024*1024 } as const;
 
 export interface Studio {
   peak: number;

@@ -213,7 +213,7 @@ export function App() {
         <header className="hud">
           <Icon name="mountain.light" />
           <b>
-            mountop <em>高峰</em>
+            Mountop <em>高峰</em>
           </b>
           <button className="team-link" onClick={() => setModal('team')}>
             <Icon name="icon.team" />

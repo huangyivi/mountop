@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AcpRuntimeHandle, AcpRuntimeTurn, AcpSessionRecord } from 'acpx/runtime';
@@ -12,12 +13,17 @@ type AcpRun = {
   model: string;
   mode: 'text' | 'read' | 'full';
   event?: (type: string, payload: unknown) => void;
+  images?:{path:string;mime:string}[];
 };
+
+export function loadAcpRuntime() {
+  const requireLocal = createRequire(typeof __filename === 'string' ? __filename : join(process.cwd(), 'package.json'));
+  return import(pathToFileURL(requireLocal.resolve('acpx/runtime')).href) as Promise<typeof import('acpx/runtime')>;
+}
 
 export async function runAcp(prompt: string, signal: AbortSignal, input: AcpRun) {
   signal.throwIfAborted();
-  const requireLocal = createRequire(typeof __filename === 'string' ? __filename : join(process.cwd(), 'package.json'));
-  const { createAcpRuntime } = await import(pathToFileURL(requireLocal.resolve('acpx/runtime')).href) as typeof import('acpx/runtime');
+  const { createAcpRuntime } = await loadAcpRuntime();
   signal.throwIfAborted();
   const records = new Map<string, AcpSessionRecord>();
   const full = input.mode === 'full';
@@ -43,7 +49,8 @@ export async function runAcp(prompt: string, signal: AbortSignal, input: AcpRun)
       sessionOptions:{...(input.model ? {model:input.model} : {}), ...(input.mode==='text' ? {allowedTools:[]} : {})},
     });
     signal.throwIfAborted();
-    turn = runtime.startTurn({handle,text:prompt,mode:'prompt',requestId:randomUUID(),signal,timeoutMs:360000});
+    const attachments=await Promise.all((input.images??[]).map(async file=>({mediaType:file.mime,data:(await readFile(file.path)).toString('base64')})));
+    turn = runtime.startTurn({handle,text:prompt,mode:'prompt',requestId:randomUUID(),signal,timeoutMs:360000,attachments});
     let text = '';
     let usage: {input:number;output:number} | undefined;
     for await (const event of turn.events) {
@@ -65,7 +72,7 @@ export async function runAcp(prompt: string, signal: AbortSignal, input: AcpRun)
     }
     const result = await turn.result;
     signal.throwIfAborted();
-    if (result.status!=='completed' || result.stopReason!=='end_turn' || !text.trim()) throw Error('ACP Agent 未完成回复');
+    if (result.status!=='completed' || result.stopReason!=='end_turn' || (input.mode==='text'&&!text.trim())) throw Error('ACP Agent 未完成回复');
     return {text,usage};
   } finally {
     signal.removeEventListener('abort',abort);

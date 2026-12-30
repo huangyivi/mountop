@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { agentKinds, agentNames, type AgentChoice, type AgentDetection, type AgentKind, type AgentSettings as Settings } from '../../server/agent-settings';
+import { agentKinds, agentNames, type AgentChoice, type AgentDetection, type AgentKind, type AgentModel, type AgentSettings as Settings } from '../../server/agent-settings';
 import { humanError } from './errors';
 
 export function AgentSettings({ close }: { close: () => void }) {
@@ -8,6 +8,14 @@ export function AgentSettings({ close }: { close: () => void }) {
   const [busy, setBusy] = useState(false);
   const [showMissing, setShowMissing] = useState(false);
   const [message, setMessage] = useState('');
+  const [catalogs,setCatalogs]=useState<Record<string,{models:AgentModel[];unavailable?:boolean}>>({});
+  const [modelRevision,setModelRevision]=useState(0);
+  const [customModel,setCustomModel]=useState({owner:false,staff:false});
+  const ownerKind=draft?.owner.kind;
+  const staffKind=draft?.staff.kind;
+  const ownerPath=ownerKind ? draft?.executables[ownerKind] : undefined;
+  const staffPath=staffKind ? draft?.executables[staffKind] : undefined;
+  const modelKey=(kind:AgentKind,path?:string)=>JSON.stringify([kind,path||'']);
 
   async function refresh() {
     setBusy(true);
@@ -20,6 +28,20 @@ export function AgentSettings({ close }: { close: () => void }) {
     void window.mounttop.agentSettings().then(setDraft, error => setMessage(humanError(error, '设置读取失败')));
     void refresh();
   }, []);
+  useEffect(()=>{
+    let live=true;
+    setCatalogs({});
+    const targets=new Map<string,{kind:AgentKind;path?:string}>();
+    if(ownerKind)targets.set(modelKey(ownerKind,ownerPath),{kind:ownerKind,path:ownerPath});
+    if(staffKind)targets.set(modelKey(staffKind,staffPath),{kind:staffKind,path:staffPath});
+    for(const [key,{kind,path}] of targets){
+      void window.mounttop.agentModels(kind,path).then(
+        models=>{if(live)setCatalogs(previous=>({...previous,[key]:{models}}));},
+        ()=>{if(live)setCatalogs(previous=>({...previous,[key]:{models:[],unavailable:true}}));},
+      );
+    }
+    return()=>{live=false;};
+  },[ownerKind,ownerPath,staffKind,staffPath,modelRevision]);
 
   function choose(role: 'owner' | 'staff', value: AgentChoice) {
     setDraft(previous => previous && ({ ...previous, [role]: value }));
@@ -42,19 +64,39 @@ export function AgentSettings({ close }: { close: () => void }) {
   return <div className="modal-back" onClick={close}>
     <section className="sheet agent-settings" role="dialog" aria-label="本地 Agent 设置" onClick={event => event.stopPropagation()}>
       <header className="bar"><h2>本地 Agent</h2><button onClick={close}>关闭</button></header>
-      <p>沿用本机 CLI 的配置和登录态，无需为 mountop 填写 API Key 或创建 .env。</p>
-      {draft && <form onSubmit={event => { event.preventDefault(); void save(draft); }}>
+      <form onSubmit={event => { event.preventDefault(); if(draft)void save(draft); }}>
+        <div className="agent-settings-scroll">
+        <p>沿用本机 CLI 的配置和登录态，无需为 Mountop 填写 API Key 或创建 .env。</p>
+        {draft && <>
         <div className="agent-role-grid">
-          {(['owner', 'staff'] as const).map(role => <fieldset key={role}>
+          {(['owner', 'staff'] as const).map(role => {
+            const {kind,model}=draft[role];
+            const catalog=catalogs[modelKey(kind,draft.executables[kind])];
+            const models=[...new Map((catalog?.models??[]).map(item=>[item.id,item])).values()];
+            const currentMissing=Boolean(model&&!models.some(item=>item.id===model));
+            return <fieldset key={role}>
             <legend>{role === 'owner' ? '技术 Owner' : '其他员工（含 QA）'}</legend>
-            <label>Agent <select value={draft[role].kind} onChange={event => choose(role, { kind:event.target.value as AgentKind, model:'' })}>
+            <label>Agent <select value={kind} onChange={event => {setCustomModel(previous=>({...previous,[role]:false}));choose(role, { kind:event.target.value as AgentKind, model:'' });}}>
               {agentKinds.map(kind => <option value={kind} key={kind}>{agentNames[kind]}</option>)}
             </select></label>
-            <label>模型 <input value={draft[role].model} placeholder="留空：沿用 CLI 默认模型"
-              onChange={event => choose(role, { ...draft[role], model:event.target.value })} /></label>
-          </fieldset>)}
+            <label>模型 <select className="agent-model-select" value={customModel[role]?'__custom__':model} onChange={event=>{
+              const value=event.target.value;
+              setCustomModel(previous=>({...previous,[role]:value==='__custom__'}));
+              if(value!=='__custom__')choose(role,{kind,model:value});
+            }}>
+              <option value="">沿用 CLI 默认模型</option>
+              {models.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+              {currentMissing&&<option value={model}>{model}（已选）</option>}
+              <option value="__custom__">自定义模型 ID…</option>
+            </select></label>
+            {customModel[role]&&<label>自定义模型 ID<input value={model} onChange={event=>choose(role,{kind,model:event.target.value})}/></label>}
+            {!catalog?<small>正在读取模型列表…</small>:!models.length&&<small>{catalog.unavailable?'暂时无法读取模型列表，可沿用默认模型。':'此 CLI 未返回模型列表，可沿用默认模型。'}</small>}
+          </fieldset>})}
         </div>
-        <button type="button" onClick={() => setDraft({ ...draft, owner:{kind:'codex',model:'gpt-6.3-astra'}, staff:{kind:'codex',model:'gpt-6.2-sol'} })}>填入 Codex Astra / Sol</button>
+        <div className="agent-model-actions">
+          <button type="button" onClick={() => {setCustomModel({owner:false,staff:false});setDraft({ ...draft, owner:{kind:'codex',model:'gpt-6.3-astra'}, staff:{kind:'codex',model:'gpt-6.2-sol'} });}}>填入 Codex Astra / Sol</button>
+          <button type="button" onClick={()=>setModelRevision(value=>value+1)}>刷新模型</button>
+        </div>
         <small>此预设只填模型 ID；需你的 Codex 已配置支持这些模型的供应商。</small>
         <div className="agent-detection">
           <header><b>本机 CLI</b> <button type="button" disabled={busy} onClick={() => void refresh()}>重新检测</button></header>
@@ -72,9 +114,10 @@ export function AgentSettings({ close }: { close: () => void }) {
           })}
           <button type="button" onClick={() => setShowMissing(!showMissing)}>{showMissing ? '收起未安装的 Agent' : `查看全部 ${agentKinds.length} 款 Agent`}</button>
         </div>
-        <div className="agent-settings-actions"><button className="primary" type="submit" disabled={busy}>保存</button></div>
-      </form>}
-      {message && <p className="error" role="alert">{message}</p>}
+        </>}
+        </div>
+        <div className="agent-settings-actions">{message&&<span className="error" role="alert">{message}</span>}<button className="primary" type="submit" disabled={busy||!draft}>保存</button></div>
+      </form>
     </section>
   </div>;
 }

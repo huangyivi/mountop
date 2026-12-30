@@ -1,9 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {ExecutionView} from './execution.js';
-import type {AgentDetection, AgentSettings} from '../server/agent-settings.js';
+import type {AgentDetection, AgentKind, AgentModel, AgentSettings} from '../server/agent-settings.js';
 import art from '../web/public/art/r1/catalog.json';
 import type {
   Activity,
+  Attachment,
   Candidate,
   ChatMessage,
   Employee,
@@ -18,11 +19,16 @@ const api = {
   art,
   agentSettings: ():Promise<AgentSettings> => ipcRenderer.invoke('agents:settings'),
   detectAgents: ():Promise<AgentDetection[]> => ipcRenderer.invoke('agents:detect'),
+  agentModels: (kind:AgentKind,override?:string):Promise<AgentModel[]> => ipcRenderer.invoke('agents:models',{kind,override}),
   saveAgentSettings: (settings:AgentSettings):Promise<AgentSettings> => ipcRenderer.invoke('agents:save',settings),
   pickAgentExecutable: ():Promise<string|null> => ipcRenderer.invoke('agents:pick'),
   execution:(projectId?:string,runId?:string):Promise<ExecutionView>=>ipcRenderer.invoke('execution:inspect',projectId,runId),
-  execute:(id:string,goal:string,mode:'team'|'read'|'full'='team'):Promise<string>=>
-    ipcRenderer.invoke('execution:start',{id,goal,readOnly:mode==='read',fullAccess:mode==='full'}),
+  execute:(id:string,goal:string,mode:'team'|'read'|'full'='team',attachments:string[]=[]):Promise<string>=>
+    ipcRenderer.invoke('execution:start',{id,goal,readOnly:mode==='read',fullAccess:mode==='full',attachments}),
+  addAttachment:(id:string,input:{name:string;data:Uint8Array}):Promise<Attachment>=>ipcRenderer.invoke('attachments:add',id,input),
+  getAttachment:(id:string,attachment:string):Promise<Attachment&{data:Uint8Array}>=>ipcRenderer.invoke('attachments:get',id,attachment),
+  projectMedia:(id:string,path:string):Promise<{data:Uint8Array;mime:string}>=>ipcRenderer.invoke('project:media',id,path),
+  openLink:(value:string):Promise<void>=>ipcRenderer.invoke('links:open',value),
   control:(id:string,action:'pause'|'resume'|'cancel'):Promise<void>=>ipcRenderer.invoke('execution:control',id,action),
   reveal:(id:string):Promise<void>=>ipcRenderer.invoke('execution:reveal',id),
   onExecution:(refresh:()=>void)=>{
@@ -52,13 +58,13 @@ const api = {
   createProject: (name: string, folder: string): Promise<Project> =>
     ipcRenderer.invoke('projects:create', name, folder),
   messages: (projectId: string): Promise<ChatMessage[]> => ipcRenderer.invoke('messages:list', projectId),
-  send: (projectId: string, body: string, onEvent: (event: StreamEvent) => void): Promise<void> => {
+  send: (projectId: string, body: string, onEvent: (event: StreamEvent) => void, attachments:string[]=[]): Promise<void> => {
     const channel = `messages:event:${crypto.randomUUID()}`;
     const listener = (_event: unknown, payload: StreamEvent) => onEvent(payload);
     ipcRenderer.on(channel, listener);
     // Resolve the terminal event before unregistering the incremental listener.
     return ipcRenderer
-      .invoke('messages:send', { projectId, body, channel })
+      .invoke('messages:send', { projectId, body, channel,attachments })
       .then(onEvent)
       .finally(() => {
         ipcRenderer.removeListener(channel, listener);

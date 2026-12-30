@@ -58,6 +58,7 @@ export function openDatabase(path: string): SqlDatabase {
       created_at TEXT NOT NULL
     );
   `);
+  ensureColumn(db, 'messages', 'attachments', 'TEXT');
   const sql: SqlDatabase = {
     exec(sql) {
       db.exec(sql);

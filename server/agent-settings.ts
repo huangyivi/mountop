@@ -11,3 +11,4 @@ export const agentKinds = Object.keys(agentNames) as [AgentKind, ...AgentKind[]]
 export type AgentChoice = { kind: AgentKind; model: string };
 export type AgentSettings = { owner: AgentChoice; staff: AgentChoice; executables: Partial<Record<AgentKind, string>> };
 export type AgentDetection = { kind: AgentKind; path?: string; version?: string; commands: string[] };
+export type AgentModel = { id:string; name:string };
