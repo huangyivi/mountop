@@ -1,0 +1,65 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {ExecutionView} from './execution.js';
+import art from '../web/public/art/r1/catalog.json';
+import type {
+  Activity,
+  Candidate,
+  ChatMessage,
+  Employee,
+  IdentitySettings,
+  Project,
+  Role,
+  StreamEvent,
+  Studio,
+} from '../server/types.js';
+
+const api = {
+  art,
+  execution:(projectId?:string,runId?:string):Promise<ExecutionView>=>ipcRenderer.invoke('execution:inspect',projectId,runId),
+  execute:(id:string,goal:string):Promise<string>=>ipcRenderer.invoke('execution:start',{id,goal}),
+  control:(id:string,action:'pause'|'resume'|'cancel'):Promise<void>=>ipcRenderer.invoke('execution:control',id,action),
+  reveal:(id:string):Promise<void>=>ipcRenderer.invoke('execution:reveal',id),
+  onExecution:(refresh:()=>void)=>{
+    const listener=()=>refresh();ipcRenderer.on('execution:changed',listener);
+    return ()=>{ipcRenderer.removeListener('execution:changed',listener);};
+  },
+  employees: (): Promise<Employee[]> => ipcRenderer.invoke('employees:list'),
+  editIdentity: (id: string, settings: IdentitySettings): Promise<Employee> =>
+    ipcRenderer.invoke('employees:identity', id, settings),
+  studio: (): Promise<Studio> => ipcRenderer.invoke('studio:get'),
+  activity: (): Promise<Activity | null> => ipcRenderer.invoke('office:activity'),
+  onActivity: (receive: (state: Activity) => void) => {
+    const listen = (_event: unknown, state: Activity) => receive(state);
+    ipcRenderer.on('office:activity', listen);
+    return () => {
+      ipcRenderer.removeListener('office:activity', listen);
+    };
+  },
+  roll: (role: Role): Promise<Candidate[]> => ipcRenderer.invoke('candidates:roll', role),
+  hire: (candidate: Candidate, role: Role): Promise<Employee> =>
+    ipcRenderer.invoke('employees:hire', candidate, role),
+  hireAll: (candidates: Candidate[], role: Role): Promise<Employee[]> =>
+    ipcRenderer.invoke('employees:hire-all', candidates, role),
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('folders:pick'),
+  fire: (id: string): Promise<Employee | null> => ipcRenderer.invoke('employees:fire', id),
+  projects: (): Promise<Project[]> => ipcRenderer.invoke('projects:list'),
+  createProject: (name: string, folder: string): Promise<Project> =>
+    ipcRenderer.invoke('projects:create', name, folder),
+  messages: (projectId: string): Promise<ChatMessage[]> => ipcRenderer.invoke('messages:list', projectId),
+  send: (projectId: string, body: string, onEvent: (event: StreamEvent) => void): Promise<void> => {
+    const channel = `messages:event:${crypto.randomUUID()}`;
+    const listener = (_event: unknown, payload: StreamEvent) => onEvent(payload);
+    ipcRenderer.on(channel, listener);
+    // Resolve the terminal event before unregistering the incremental listener.
+    return ipcRenderer
+      .invoke('messages:send', { projectId, body, channel })
+      .then(onEvent)
+      .finally(() => {
+        ipcRenderer.removeListener(channel, listener);
+      });
+  },
+};
+
+contextBridge.exposeInMainWorld('mounttop', api);
+
+export type MounttopApi = typeof api;

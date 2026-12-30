@@ -1,0 +1,15 @@
+node_modules/
+dist-electron/
+dist-web/
+data/
+.env*
+!.env.example
+design/
+docs/execution/
+.DS_Store
+__pycache__/
+.ruff_cache/
+.venv/
+*.sqlite*
+*.db*
+*.gguf
