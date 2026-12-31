@@ -14,6 +14,7 @@
     "test": "node --experimental-strip-types --test server/parse.test.ts scripts/*.test.mjs",
     "qa:single": "node scripts/qa-single.mjs",
     "qa:workspace": "node scripts/workspace-qa.mjs",
+    "qa:offboarding": "node scripts/qa-offboarding.mjs",
     "qa:execution": "node scripts/qa-execution.mjs"
   },
   "dependencies": {

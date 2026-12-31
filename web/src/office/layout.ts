@@ -9,9 +9,10 @@ export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 export const sortTeam = (staff: Employee[]) =>
   [...staff].sort((a, b) => Number(b.role === 'owner') - Number(a.role === 'owner'));
 
-export function arrange(team: Employee[], page: number): Seat[] {
+export function arrange(team: (Employee|undefined)[], page: number): Seat[] {
   const [dx, dy] = window.mounttop.art.cast.seatOffset;
-  return team.slice(page * capacity, (page + 1) * capacity).map((employee, index) => {
+  return team.slice(page * capacity, (page + 1) * capacity).flatMap((employee, index) => {
+    if(!employee)return [];
     const [, x, y] = stations[index];
     const key =
       employee.role === 'owner'
@@ -28,13 +29,13 @@ export function arrange(team: Employee[], page: number): Seat[] {
                 ? 'desk.backend-green'
                 : 'desk.backend';
     const [ax, ay] = entry('interior', key).approach!;
-    return {
+    return [{
       employee,
       foot: { x: x + dx, y: y + dy },
       target: { x: x + ax, y: y + ay + 5 },
       index,
       desk: [key, x, y],
-    };
+    }];
   });
 }
 

@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { Departure, DepartureKind, Offboarding } from '../server/offboarding.js';
 import type {ExecutionView} from './execution.js';
 import type {AgentDetection, AgentKind, AgentModel, AgentSettings} from '../server/agent-settings.js';
 import art from '../web/public/art/r1/catalog.json';
@@ -17,6 +18,11 @@ import type {
 
 const api = {
   art,
+  departurePreview: (id:string):Promise<ReturnType<Offboarding['preview']>>=>ipcRenderer.invoke('departures:preview',id),
+  departed: ():Promise<ReturnType<Offboarding['archive']>>=>ipcRenderer.invoke('departures:archive'),
+  departureEvents:(id:string):Promise<ReturnType<Offboarding['events']>>=>ipcRenderer.invoke('departures:events',id),
+  departureVisual:(id:string,phase:'started'|'completed'):Promise<void>=>ipcRenderer.invoke('departures:visual',{id,phase}),
+  confirmDeparture: (input:{id:string;kind:DepartureKind;reason:string;retry:boolean}):Promise<Departure>=>ipcRenderer.invoke('departures:confirm',input),
   agentSettings: ():Promise<AgentSettings> => ipcRenderer.invoke('agents:settings'),
   detectAgents: ():Promise<AgentDetection[]> => ipcRenderer.invoke('agents:detect'),
   agentModels: (kind:AgentKind,override?:string):Promise<AgentModel[]> => ipcRenderer.invoke('agents:models',{kind,override}),
@@ -54,7 +60,6 @@ const api = {
   hireAll: (candidates: Candidate[], role: Role): Promise<Employee[]> =>
     ipcRenderer.invoke('employees:hire-all', candidates, role),
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke('folders:pick'),
-  fire: (id: string): Promise<Employee | null> => ipcRenderer.invoke('employees:fire', id),
   projects: (): Promise<Project[]> => ipcRenderer.invoke('projects:list'),
   createProject: (name: string, folder: string): Promise<Project> =>
     ipcRenderer.invoke('projects:create', name, folder),

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { agentKinds, agentNames, type AgentChoice, type AgentDetection, type AgentKind, type AgentModel, type AgentSettings as Settings } from '../../server/agent-settings';
 import { humanError } from './errors';
+import type { DepartureStyle } from './office/departure-timeline';
 
-export function AgentSettings({ close }: { close: () => void }) {
+export function AgentSettings({ close, departureStyle, onDepartureStyle }: { close: () => void; departureStyle:DepartureStyle; onDepartureStyle:(value:DepartureStyle)=>void }) {
   const [draft, setDraft] = useState<Settings>();
   const [detected, setDetected] = useState<AgentDetection[]>([]);
   const [busy, setBusy] = useState(false);
@@ -115,6 +116,13 @@ export function AgentSettings({ close }: { close: () => void }) {
           <button type="button" onClick={() => setShowMissing(!showMissing)}>{showMissing ? '收起未安装的 Agent' : `查看全部 ${agentKinds.length} 款 Agent`}</button>
         </div>
         </>}
+        <fieldset className="departure-settings"><legend>离职演出</legend>
+          <label>演出强度 <select aria-label="演出强度" value={departureStyle.mode} onChange={event=>onDepartureStyle({...departureStyle,mode:event.target.value as DepartureStyle['mode']})}>
+            <option value="full">完整演出</option><option value="short">简洁演出</option><option value="none">无演出</option>
+          </select></label>
+          <div>{([['sound','特殊音效'],['shake','轻微震动'],['flash','漫画闪光'],['dialogue','黑色幽默对白'],['hidden','隐藏处决入口']] as const).map(([key,label])=><label key={key}><input type="checkbox" checked={departureStyle[key]} onChange={event=>onDepartureStyle({...departureStyle,[key]:event.target.checked})}/> {label}</label>)}</div>
+          <small>这些选项即时保存。静音开关也会关闭演出音效；系统“减少动态效果”会采用简洁演出。</small>
+        </fieldset>
         </div>
         <div className="agent-settings-actions">{message&&<span className="error" role="alert">{message}</span>}<button className="primary" type="submit" disabled={busy||!draft}>保存</button></div>
       </form>

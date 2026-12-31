@@ -9,6 +9,8 @@ import { agentNames } from '../server/agent-settings.js';
 import { digest, publicText, segments } from '../server/runtime/workspace.js';
 import { isActive, type Attachment } from '../server/types.js';
 import { withAttachmentFiles } from './attachments.js';
+import { Offboarding } from '../server/offboarding.js';
+import { ProcessUnconfirmed } from '../server/runtime/process-custody.js';
 
 type VisibleRun = Pick<Run, 'id' | 'employeeId' | 'goal' | 'state' | 'model'>;
 type ConversationTurn = Pick<VisibleRun,'id'|'employeeId'|'goal'|'state'> & { reply?:string; attachments?:Attachment[] };
@@ -19,8 +21,11 @@ function artifactJson<T>(value: string | null): T | undefined {
 
 export function installExecution(office: Office, store: string) {
   let native: AbortController | undefined,
+    settled: Promise<boolean> | undefined,
+    ownerId: string | undefined,
     projectId = '',
     approval = false;
+  const calls=new Map<string,{stop:()=>void;settled:Promise<boolean>}>();
   const announce = () => {
     for (const win of BrowserWindow.getAllWindows())
       if (!win.webContents.isDestroyed()) win.webContents.send('execution:changed');
@@ -29,6 +34,8 @@ export function installExecution(office: Office, store: string) {
   app.on('before-quit', () => native?.abort());
   journal.recover();
   const { db } = journal;
+  const departures = new Offboarding(db);
+  departures.recover();
   const find = (id: string) => {
     const project = office.projects().find((p) => p.id === id);
     if (!project) throw Error('未知项目');
@@ -103,6 +110,41 @@ export function installExecution(office: Office, store: string) {
     };
   }
   ipcMain.handle('execution:inspect', (_, pid?: string, id?: string, conversation?: boolean) => inspect(pid, id, conversation===true));
+  ipcMain.handle('departures:preview',(_,id:string)=>departures.preview(id));
+  ipcMain.handle('departures:archive',()=>departures.archive());
+  ipcMain.handle('departures:events',(_,id:unknown)=>departures.events(z.string().max(100).parse(id)));
+  ipcMain.handle('departures:visual',(_,input:unknown)=>{
+    const {id,phase}=z.strictObject({id:z.string().max(100),phase:z.enum(['started','completed'])}).parse(input);
+    departures.visual(id,phase);
+  });
+  ipcMain.handle('departures:confirm',async(_,input:unknown)=>{
+    const {id,kind,reason,retry}=z.strictObject({id:z.string().max(100),kind:z.enum(['NORMAL','EXECUTION']),reason:z.string().trim().max(400),retry:z.boolean()}).parse(input);
+    const prior=departures.get(id);
+    if(prior?.status==='TERMINATED')return prior;
+    if(isActive(office.activity))throw Error('请先等待当前文字沟通结束');
+    if((prior?.status==='FAILED'||departures.unverified(id))&&!retry)throw Error('请先确认旧 CLI 已停止，再重试离职');
+    const row=departures.begin(id,kind,reason);
+    announce();
+    try {
+      const call=calls.get(id);
+      const active=id===ownerId?settled:call?.settled;
+      if(active){
+        departures.cancelling(id);
+        if(id===ownerId)native?.abort();else call?.stop();
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        try {
+          const stopped=await Promise.race([active,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new ProcessUnconfirmed()),20000);})]);
+          if(!stopped)throw new ProcessUnconfirmed();
+        }
+        finally { clearTimeout(timer); }
+      }
+      return departures.finish(id,!!active);
+    }catch(error){
+      const detail=error instanceof Error?publicText(error.message,350):'善后失败，请重试';
+      if(departures.get(id)?.id===row.id)departures.fail(id,detail);
+      throw Error(detail);
+    }finally{announce();}
+  });
   ipcMain.handle('execution:revoke',(_,value:unknown)=>{
     const id=z.string().max(100).parse(value);
     find(id);
@@ -122,12 +164,16 @@ export function installExecution(office: Office, store: string) {
     if(!win)throw Error('未找到窗口');
     const {folder,fingerprint}=await directoryIdentity(project.folder);
     if(approval||native||isActive(office.activity))throw Error('已有任务');
-    const staff=office.employees();
+    const staff=departures.available();
     const owner=staff.find(employee=>employee.role==='owner');
     if(!owner)throw Error('请先招聘技术负责人');
     const config=office.agents.get();
     projectId=id;
     native=new AbortController();
+    ownerId=owner.id;
+    let done!:(verified:boolean)=>void;
+    let verified=true;
+    settled=new Promise<boolean>(resolve=>{done=resolve;});
     const controller=native;
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(1800000)]);
     let approvalId:string|undefined;
@@ -157,15 +203,24 @@ export function installExecution(office: Office, store: string) {
       const ownerAgent=await office.agents.provider('owner',config);
       const staffAgent=staff.some(employee=>employee.role!=='owner')?await office.agents.provider('backend',config):undefined;
       return await withAttachmentFiles(files,localFiles=>runProjectTeam({projectId:id,goal,directory:folder,owner,staff,ownerAgent,staffAgent,
-        attachments:localFiles,signal,checkGrant},journal,run=>{
+        attachments:localFiles,signal,checkGrant,eligible:id=>departures.eligible(id),handoff:departures.handoff(id),
+        track:(id,stop,settled)=>{
+          calls.set(id,{stop,settled});
+          void settled.then(verified=>{if(!verified)departures.flagUnverified(id);}).catch(()=>{});
+          return ()=>calls.delete(id);
+        }},journal,run=>{
           if(approvalId)db.run('UPDATE agent_approvals SET runId=? WHERE id=?',run.id,approvalId);
           if(files.length){const body=JSON.stringify(files.map(({id,name,mime,size})=>({id,name,mime,size})));journal.artifact(run,'attachments','attachments.json',body,digest(body));}
         }));
     } catch(error){
+      verified=!(error instanceof ProcessUnconfirmed);
       throw Error(publicText(error instanceof Error?error.message:'执行失败',500));
     } finally {
       native=undefined;
+      settled=undefined;
+      ownerId=undefined;
       approval=false;
+      done(verified);
       announce();
     }
   });

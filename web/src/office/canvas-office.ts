@@ -83,6 +83,19 @@ function workstation(g: Pen, desk: Placement, seat: Seat | undefined, state: Off
   return { employeeId: employee.id, stage: stage ?? 'idle', pose };
 }
 
+export function departureBackdrop(seats:Seat[],leaving:string){
+  const g=background().getContext('2d')!;
+  const state:OfficeState={seats,activity:null,locked:true,newIds:new Set(),select:()=>{},talk:()=>{}};
+  const props=(world.objects as Placement[]).map(item=>({depth:item[2],draw:()=>stamp(g,'interior',...item)}));
+  const desks=world.stations.map((place,index)=>{
+    const seat=seats.find(item=>item.index===index-1);
+    const desk=seat?.desk ?? place as Placement;
+    return {depth:desk[2],draw:()=>workstation(g,desk,seat?.employee.id===leaving?undefined:seat,state,0)};
+  });
+  for(const layer of [...props,...desks].sort((a,b)=>a.depth-b.depth))layer.draw();
+  return g.canvas;
+}
+
 export function mountOffice(canvas: HTMLCanvasElement, read: () => OfficeState) {
   const g = canvas.getContext('2d')!;
   g.imageSmoothingEnabled = false;
@@ -109,7 +122,7 @@ export function mountOffice(canvas: HTMLCanvasElement, read: () => OfficeState) 
     const layers = [...scenery];
     const work: Record<string, { stage: string; pose: string }> = {};
     world.stations.forEach((place, index) => {
-      const seat = state.seats[index - 1];
+      const seat = state.seats.find(item=>item.index===index-1);
       const desk = seat?.desk ?? (place as Placement);
       layers.push({ depth: desk[2], paint: () => {
         const frame = workstation(g, desk, seat, state, time);
@@ -139,6 +152,7 @@ export function mountOffice(canvas: HTMLCanvasElement, read: () => OfficeState) 
     if (target) stamp(g, 'effects', `target.${beat}`, target.x, target.y);
     canvas.dataset.boss = `${Math.round(boss.x)},${Math.round(boss.y)}`;
     canvas.dataset.motion = `${walking ? 'walk' : 'idle'}.${dir}`;
+    canvas.dataset.seats = JSON.stringify(Object.fromEntries(state.seats.map(seat=>[seat.employee.id,seat.index])));
     const workState = JSON.stringify(work);
     if (canvas.dataset.work !== workState) canvas.dataset.work = workState;
   }

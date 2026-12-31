@@ -56,7 +56,6 @@ ipcMain.handle('employees:hire', (_event, candidate: Candidate, role: Role) => o
 ipcMain.handle('employees:hire-all', (_event, candidates: Candidate[], role: Role) =>
   office.hireAll(candidates, role),
 );
-ipcMain.handle('employees:fire', (_event, id: string) => {if(executing())throw Error('请等待本地执行结束');return office.fire(id) ?? null;});
 ipcMain.handle('candidates:roll', (_event, role: Role) => office.rollCandidates(role));
 ipcMain.handle('folders:pick', async () => {
   const window = BrowserWindow.getFocusedWindow();

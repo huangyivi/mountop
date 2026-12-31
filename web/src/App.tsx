@@ -19,8 +19,13 @@ import { Portrait, Icon, Turnaround } from './pixel/sprite';
 import { IdentityEditor } from './pixel/IdentityEditor';
 import { humanError } from './errors';
 import { AgentSettings } from './AgentSettings';
+import { DepartureDialog } from './office/DepartureDialog';
+import { DepartureScene, type SceneSubject } from './office/DepartureScene';
+import { departureBackdrop } from './office/canvas-office';
+import { defaultDepartureStyle, type DepartureStyle } from './office/departure-timeline';
+import type { Departure, DepartureKind, Offboarding } from '../../server/offboarding';
 
-type Modal = 'hire' | 'brief' | 'team' | 'profile' | 'project' | 'activity' | 'agents';
+type Modal = 'hire' | 'brief' | 'team' | 'profile' | 'project' | 'activity' | 'agents' | 'departure';
 export function App() {
   const [employees, setEmployees] = useState<Employee[]>([]),
     [projects, setProjects] = useState<Project[]>([]);
@@ -39,11 +44,29 @@ export function App() {
   const [line, setLine] = useState(''),
     [notice, setNotice] = useState(''),
     [failure, setFailure] = useState('');
-  const [loaded, setLoaded] = useState(false),
-    [shot, setShot] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const [departure,setDeparture]=useState<{employee:Employee;kind:DepartureKind}>();
+  const [scene,setScene]=useState<SceneSubject>();
+  const [archive,setArchive]=useState<ReturnType<Offboarding['archive']>>([]);
+  const [showArchive,setShowArchive]=useState(false);
+  const [departureStyle,setDepartureStyle]=useState<DepartureStyle>(()=>{
+    try{return {...defaultDepartureStyle,...JSON.parse(localStorage.getItem('mt.departure')??'{}')};}catch{return defaultDepartureStyle;}
+  });
+  function changeDepartureStyle(style:DepartureStyle){localStorage.setItem('mt.departure',JSON.stringify(style));setDepartureStyle(style);}
   const team = useMemo(() => sortTeam(employees), [employees]);
-  const pages = Math.max(1, Math.ceil(team.length / capacity));
-  const seats = useMemo(() => arrange(team, page), [team, page]);
+  const [slots,setSlots]=useState<(string|null)[]>([]);
+  const keepSeats=useRef(false);
+  function fillSlots(previous:(string|null)[],staff:Employee[]){
+    const next=previous.map(id=>staff.some(person=>person.id===id)?id:null);
+    for(const person of sortTeam(staff))if(!next.includes(person.id)){
+      const free=next.indexOf(null);
+      if(free<0)next.push(person.id);else next[free]=person.id;
+    }
+    while(next.length&&next.at(-1)===null)next.pop();
+    return next;
+  }
+  const pages = Math.max(1, Math.ceil(slots.length / capacity));
+  const seats = useMemo(() => arrange(slots.map(id=>team.find(person=>person.id===id)), page), [slots,team,page]);
   const target = team.find((e) => e.id === selected);
   const targetPhase = target && phaseFor(status, target.id);
   const toast = useRef(0),
@@ -53,6 +76,7 @@ export function App() {
   function sound() {
     if (quiet || !window.AudioContext) return;
     const ctx = (audio.current ??= new AudioContext());
+    if(ctx.state==='suspended')void ctx.resume().catch(()=>{});
     const tone = ctx.createOscillator(),
       gain = ctx.createGain();
     tone.type = 'triangle';
@@ -75,7 +99,7 @@ export function App() {
     );
   }
   function locate(id: string) {
-    const index = team.findIndex((e) => e.id === id);
+    const index = slots.indexOf(id);
     if (index < 0) return;
     setPage(Math.floor(index / capacity));
     setSelected(id);
@@ -115,6 +139,9 @@ export function App() {
         if (live) {
           if (snapshot) receive(snapshot);
           setEmployees(staff);
+          let previous:(string|null)[]=[];
+          try{const saved=JSON.parse(localStorage.getItem('mt.office.slots')??'null');if(Array.isArray(saved)){keepSeats.current=true;previous=saved.filter(id=>id===null||typeof id==='string');}}catch{}
+          setSlots(fillSlots(previous,staff));
           setProjects(items);
           setPeak(studio.peak);
           setLoaded(true);
@@ -130,6 +157,8 @@ export function App() {
       clearTimeout(bubble.current);
     };
   }, []);
+  useEffect(()=>{if(loaded&&keepSeats.current)localStorage.setItem('mt.office.slots',JSON.stringify(slots));},[slots,loaded]);
+  useEffect(()=>{if(page>=pages)setPage(pages-1);},[page,pages]);
   useEffect(() => {
     if (activity?.phase === 'request' || activity?.phase === 'error') {
       clearTimeout(toast.current);
@@ -142,7 +171,7 @@ export function App() {
   }, [activity]);
   useEffect(() => {
     const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing && modal) close();
+      if (e.key === 'Escape' && !e.isComposing && modal && modal!=='departure') close();
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
@@ -156,30 +185,49 @@ export function App() {
     const next = sortTeam([...employees, ...rows]);
     const id = rows.at(-1)!.id;
     setEmployees(next);
-    setPage(Math.floor(next.findIndex((e) => e.id === id) / capacity));
+    const assigned=fillSlots(slots,next);
+    setSlots(assigned);
+    setPage(Math.floor(assigned.indexOf(id) / capacity));
     setSelected(id);
     setFresh(new Set(rows.map((x) => x.id)));
     close();
     notify(`欢迎入职 · ${rows.map((x) => x.name).join('、')}`);
   }
-  async function fire(employee: Employee) {
-    if (shot || running) return;
+  function askDeparture(id:string,show:boolean){
+    const employee=team.find(person=>person.id===id);
+    if(!employee||scene)return;
+    setDeparture({employee,kind:show?'EXECUTION':'NORMAL'});
+    setModal('departure');
+  }
+  function departureDone(row:Departure){
+    if(!departure||row.status!=='TERMINATED')return;
+    const {employee}=departure;
+    const crop=seats.find(seat=>seat.employee.id===employee.id)?.foot;
+    if(row.kind==='EXECUTION'&&departureStyle.mode!=='none'){
+      const office=departureBackdrop(seats,employee.id);
+      setScene({employee,office,crop:crop??{x:office.width/2,y:office.height/2}});
+      void window.mounttop.departureVisual(employee.id,'started').catch(()=>{});
+    }else notify(`${employee.name} 已离开高峰`);
+    setEmployees(staff=>staff.filter(person=>person.id!==employee.id));
+    keepSeats.current=true;
+    setSlots(previous=>fillSlots(previous,team.filter(person=>person.id!==employee.id)));
+    setSelected(undefined);
+    setDeparture(undefined);
     close();
-    setShot(employee.name);
-    try {
-      await new Promise((resolve) =>
-        setTimeout(resolve, matchMedia('(prefers-reduced-motion: reduce)').matches ? 50 : 900),
-      );
-      await window.mounttop.fire(employee.id);
-      setEmployees((staff) => staff.filter((e) => e.id !== employee.id));
-      setSelected(undefined);
-      setPage(Math.min(page, Math.max(0, Math.ceil((team.length - 1) / capacity) - 1)));
-      notify(`${employee.name} 已离开高峰`);
-    } catch (e) {
-      notify(humanError(e, '离职未完成'));
-    } finally {
-      setShot('');
-    }
+  }
+  function finishDeparture(){
+    if(!scene)return;
+    void window.mounttop.departureVisual(scene.employee.id,'completed').catch(()=>{});
+    setScene(undefined);
+    notify(`${scene.employee.name} 已离开高峰 · 工作记录已保留`);
+    const nearby=seats.filter(seat=>!phaseFor(status,seat.employee.id));
+    if(!nearby.length||!departureStyle.dialogue)return;
+    const candidates=nearby.sort((a,b)=>Math.hypot(a.foot.x-scene.crop.x,a.foot.y-scene.crop.y)-Math.hypot(b.foot.x-scene.crop.x,b.foot.y-scene.crop.y)).slice(0,3);
+    const speaker=candidates[Math.floor(Math.random()*candidates.length)]!.employee;
+    const lines=speaker.role==='qa'?['今天还是早点把测试跑完吧。','至少验收记录还在。']:['有人知道代码推上去了吗？','看来这次排期得重新算了。'];
+    clearTimeout(bubble.current);
+    setTalker(speaker.id);setLine(`${speaker.name}：${lines[Math.floor(Math.random()*lines.length)]}`);
+    bubble.current=window.setTimeout(()=>{setTalker(undefined);setLine('');},2300);
   }
   if (failure)
     return (
@@ -196,18 +244,21 @@ export function App() {
         if ((e.target as Element).closest('button')) sound();
       }}
     >
-      <div className="workspace" inert={!!modal || !!shot}>
+      <div className={`workspace${scene?' during-departure':''}`} inert={!!modal || !!scene}>
         <OfficeMap
           seats={seats}
           selected={selected}
           activity={status}
           talker={talker}
-          locked={!!modal || !!shot}
+          locked={!!modal || !!scene}
           newIds={fresh}
           line={line}
           select={setSelected}
           talk={talk}
           profile={openProfile}
+          tasks={() => setModal('activity')}
+          depart={askDeparture}
+          hideDeparture={departureStyle.hidden}
           brief={() => setModal('brief')}
         />
         <header className="hud">
@@ -294,7 +345,7 @@ export function App() {
       {modal === 'hire' && (
         <HireBoard hasOwner={team.some((e) => e.role === 'owner')} onClose={close} onHired={hired} />
       )}
-      {modal === 'agents' && <AgentSettings close={close} />}
+      {modal === 'agents' && <AgentSettings close={close} departureStyle={departureStyle} onDepartureStyle={changeDepartureStyle} />}
       <div hidden={modal !== 'brief' && modal !== 'project' && modal !== 'activity'}>
         <ChatDock
           employees={team}
@@ -316,19 +367,27 @@ export function App() {
               <button onClick={close}>关闭</button>
             </header>
             <div className="roster">
-              {team.map((person, i) => (
+              {team.map(person => (
                 <button key={person.id} data-employee={person.id} onClick={() => openProfile(person.id)}>
                   <Portrait look={person.appearance} />
                   <span>
                     {person.name}
                     <small>
-                      {roleLabel[person.role]} · {Math.floor(i / capacity) + 1} 层{' '}
+                      {roleLabel[person.role]} · {Math.floor(slots.indexOf(person.id) / capacity) + 1} 层{' '}
                       {phaseFor(status, person.id) && phaseLabels[phaseFor(status, person.id)!]}
                     </small>
                   </span>
                 </button>
               ))}
             </div>
+            <details className="departure-archive" open={showArchive} onToggle={event=>{
+              setShowArchive(event.currentTarget.open);
+              if(event.currentTarget.open)void window.mounttop.departed().then(setArchive,()=>notify('离职档案读取失败'));
+            }}><summary>离职档案</summary>{archive.length?archive.map(({employee,departure})=><details key={employee.id}>
+              <summary><span className="departure-icon archive" aria-hidden="true"/> {employee.name} · 已离职</summary>
+              <small>{roleLabel[employee.role]} · {employee.firedAt?.slice(0,10)} · {departure?.kind==='EXECUTION'?'特别退场':'解除雇佣'}</small>
+              {departure?.reason&&<p>{departure.reason}</p>}<Dossier person={employee}/>
+            </details>):<p>没有离职档案</p>}</details>
             {!team.length && (
               <div className="empty">
                 <button onClick={() => setModal('hire')}>招聘第一位技术负责人</button>
@@ -367,10 +426,8 @@ export function App() {
               </details>
               <details>
                 <summary>离职管理</summary>
-                <p>离职后保留历史，不能复职。{running ? '请等待当前请求结束。' : ''}</p>
-                <button className="danger" disabled={running} onClick={() => fire(target)}>
-                  开枪并解除雇佣 · {target.name}
-                </button>
+                <button onClick={()=>askDeparture(target.id,false)}>解除雇佣</button>
+                {!departureStyle.hidden&&<button className="departure-choice" onClick={()=>askDeparture(target.id,true)}><span className="departure-icon" aria-hidden="true"/>处决</button>}
               </details>
             </div>
             <footer>
@@ -396,7 +453,8 @@ export function App() {
           </article>
         </div>
       )}
-      {shot && <div className="cutscene">法人请你离开高峰 · {shot}</div>}
+      {modal==='departure'&&departure&&<DepartureDialog {...departure} dialogue={departureStyle.dialogue} close={()=>{setDeparture(undefined);close();}} done={departureDone}/>}
+      {scene&&<DepartureScene subject={scene} style={departureStyle} audio={quiet?undefined:audio.current??undefined} finish={finishDeparture}/>}
       {notice && !modal && !running && activity?.phase !== 'error' && (
         <p className="toast" role="status">
           {notice}

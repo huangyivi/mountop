@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AcpRuntimeHandle, AcpRuntimeTurn, AcpSessionRecord } from 'acpx/runtime';
 import { publicText } from './workspace.js';
+import { ProcessCustody,ProcessUnconfirmed } from './process-custody.js';
 
 type AcpRun = {
   argv: string[];
@@ -27,6 +28,9 @@ export async function runAcp(prompt: string, signal: AbortSignal, input: AcpRun)
   signal.throwIfAborted();
   const records = new Map<string, AcpSessionRecord>();
   const full = input.mode === 'full';
+  const custody=new ProcessCustody();
+  let cleanup:Promise<void>|undefined;
+  const stop=()=>cleanup??=custody.drain();
   let argv = input.argv;
   // The ACP host permission policy does not constrain direct I/O by the agent process.
   if (input.mode === 'read' && process.platform === 'darwin') {
@@ -39,10 +43,11 @@ export async function runAcp(prompt: string, signal: AbortSignal, input: AcpRun)
     sessionStore:{load:async id=>records.get(id),save:async record=>{records.set(record.acpxRecordId,record);}},
     permissionMode:full?'approve-all':input.mode==='read'?'approve-reads':'deny-all',
     nonInteractivePermissions:'deny', fs:full, terminal:full, timeoutMs:15000,
+    processLifecycle:{onBeforeSpawn:()=>signal.throwIfAborted(),onSpawned:({pid})=>custody.own(pid,false),onExit:({pid})=>custody.exited(pid)},
   });
   let handle: AcpRuntimeHandle | undefined;
   let turn: AcpRuntimeTurn | undefined;
-  const abort = () => { if (turn) void turn.cancel({reason:'MountTop cancellation'}).catch(()=>{}); };
+  const abort = () => { if (turn) { void turn.cancel({reason:'MountTop cancellation'}).catch(()=>{}); void stop().catch(()=>{}); } };
   signal.addEventListener('abort',abort,{once:true});
   try {
     handle = await runtime.ensureSession({sessionKey:randomUUID(),agent:'local',mode:'oneshot',cwd:input.directory,
@@ -76,7 +81,10 @@ export async function runAcp(prompt: string, signal: AbortSignal, input: AcpRun)
     return {text,usage};
   } finally {
     signal.removeEventListener('abort',abort);
-    if (handle) await runtime.close({handle,reason:'MountTop task ended',discardPersistentState:true}).catch(()=>{});
-    await runtime.shutdown().catch(()=>{});
+    try {
+      await stop();
+      // These are in-memory one-shot sessions; no backend session/close support is required.
+      await runtime.shutdown();
+    }catch(error){throw new ProcessUnconfirmed({cause:error});}
   }
 }
